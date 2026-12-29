@@ -241,6 +241,12 @@ async fn only_signed_in_staff_see_the_screens() {
     assert_eq!(form.status(), 403, "a form on another page cannot say yes");
     let page = gate.http.get(format!("http://{}/", gate.staff)).send().await.unwrap();
     assert!(page.headers()["content-security-policy"].to_str().unwrap().contains("default-src 'none'"));
+    // The page to sign in needs these, so they are open. It loads nothing from another server.
+    for (file, kind) in [("app.js", "text/javascript"), ("style.css", "text/css"), ("anek.woff2", "font/woff2")] {
+        let part = gate.http.get(format!("http://{}/{file}", gate.staff)).send().await.unwrap();
+        assert_eq!(part.status(), 200, "{file}");
+        assert!(part.headers()["content-type"].to_str().unwrap().starts_with(kind), "{file}");
+    }
 
     // Someone who no longer works here is out at once.
     gate.engine.store().work(|w| w.set_staff("Asha Rao", None, 0)).unwrap();

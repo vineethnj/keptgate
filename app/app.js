@@ -26,29 +26,46 @@ const SHAPES = {
   ask: 'M8 4v4.5l2.8 1.8M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13z',
   block: 'M4 4l8 8M12 4l-8 8',
 };
-function icon(kind) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  for (const [k, v] of Object.entries({ d: SHAPES[kind], fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) path.setAttribute(k, v);
-  svg.append(path);
-  return svg;
+function svg(name, box, paths) {
+  const make = (tag, props) => { const el = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(props)) el.setAttribute(k, v); return el; };
+  const el = make('svg', { viewBox: box, 'aria-hidden': 'true', class: name });
+  el.append(...paths.map((props) => make('path', props)));
+  return el;
 }
-function logo() {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 32 32');
-  svg.setAttribute('class', 'mark');
-  svg.setAttribute('aria-hidden', 'true');
-  for (const [d, colour, width] of [['M3 16h10M21 16h8', '#7fa0f5', 4], ['M17 4v24', '#ff5a3c', 5]]) {
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    for (const [k, v] of Object.entries({ d, stroke: colour, 'stroke-width': width, 'stroke-linecap': 'round' })) path.setAttribute(k, v);
-    svg.append(path);
-  }
-  return svg;
-}
-const brand = (small) => h('div.brand', null, logo(), h('div', null, 'Kept', h('small', null, small)));
+const icon = (kind) => svg('', '0 0 16 16', [{ d: SHAPES[kind], fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]);
 const tag = (kind, words) => h(`span.tag.${kind}`, null, icon(kind), words);
+
+// The gate is a tally of five: a stroke for each promise. Every stroke has two halves, so it can open where the line runs.
+const STROKES = { P1: [88, 14, 90, 92, 126], P2: [119, 10, 117, 116, 128], P3: [144, 13, 146, 147, 125], P4: [175, 11, 173, 172, 128], P5: [202, 36, 132, 62, 104] };
+const LINE = 70; // the height of the line
+const EDGE = 132; // where inside ends and outside begins
+function tally(name, states = {}, stop = 0) {
+  const strokes = Object.entries(STROKES).flatMap(([key, [x1, y1, middle, x2, y2]], i) => [[x1, y1, 'up'], [x2, y2, 'down']].map(([x, y, half]) =>
+    ({ d: `M${middle} ${LINE}L${x} ${y}`, class: `n${i + 1} ${half} ${states[key] ?? ''} ${x > EDGE ? 'far' : ''}` })));
+  const way = [stop > 0 && { d: `M0 ${LINE}H${Math.min(stop, EDGE)}`, class: 'way' }, stop > EDGE && { d: `M${EDGE} ${LINE}H${stop}`, class: 'way far' }].filter(Boolean);
+  return svg(`tally ${name}`, stop > 0 ? '0 0 240 140' : '52 0 160 140', [...way, ...strokes]);
+}
+// How the gate stands when an action has arrived: the strokes before the one that holds it have opened.
+function gate(verdict, promise) {
+  if (!verdict) return tally('astride', {}, 86);
+  if (verdict === 'allow') return tally('astride', Object.fromEntries(Object.keys(STROKES).map((key) => [key, 'open'])), 240);
+  const before = { P2: ['P1'], P3: ['P1', 'P2'], P4: ['P1', 'P2', 'P3'], P5: ['P1', 'P2'] }[promise] ?? [];
+  const holds = promise && { [promise]: verdict === 'ask' ? 'wait' : 'lit' };
+  return tally('astride', { ...Object.fromEntries(before.map((key) => [key, 'open'])), ...holds }, { P2: 113, P3: 142, P4: 169, P5: 126 }[promise] ?? 86);
+}
+const brandGate = () => tally('astride', { P5: 'brandmark' }, 1);
+// The mark at the top is the same gate, as it stands now. It stays pale until the gate has told us.
+const STROKE_OF = { holding: '', not_covered: 'gap', broken: 'broken' };
+let standing = null;
+const statesOf = (all) => Object.fromEntries(all.map((p) => [p.promise, STROKE_OF[p.status] || (p.promise === 'P5' ? 'brandmark' : '')]));
+const mark = () => tally('mark', standing ? statesOf(standing) : Object.fromEntries(Object.keys(STROKES).map((key) => [key, 'pale'])));
+function stands(all) {
+  standing = all;
+  document.querySelector('.top .mark')?.replaceWith(mark());
+}
+
+// Every screen has two sides: what is inside the company, and what is outside.
+const split = (name, inside, outside) => h(`div.split${name}`, null, h('div.in', null, inside), h('div.out', null, outside));
 
 // Characters that are invisible, or that change the direction of the text around them.
 const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\u2800\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
@@ -85,7 +102,7 @@ const OWN = {
 };
 const did = (l) => OWN[l.tool]?.[0] ?? `${DONE[l.action] ?? 'used'} ${l.tool}`;
 const wanted = (l) => `wanted to ${OWN[l.tool]?.[1] ?? `${VERBS[l.action] ?? 'use'} ${l.tool}`}`;
-const LABELS = { staff: 'Our staff', system: 'Company system', customer: 'A customer', outside: 'An outsider', unknown: 'Nobody knows' };
+const WRITERS = { staff: 'Written by our staff', system: 'Written by a company system', customer: 'Written by a customer', outside: 'Written by an outsider', unknown: 'Nobody knows who wrote it' };
 const CHECKS = { identity: 'Who is asking?', permission: 'Is it allowed?', origin: 'Who chose it?', earlier_actions: 'What came before?' };
 const MODES = { enforce: 'On', watch: 'Only watching' };
 const PROBLEMS = {
@@ -130,12 +147,13 @@ function frame() {
   const names = Object.entries(SCREENS).filter(([key]) => key !== 'stories' || me.demo);
   const current = location.hash.slice(2).split('/')[0];
   return h('div.frame', null,
-    h('div.rail', null,
-      brand(me.company),
-      h('nav', { 'aria-label': 'Screens' }, names.map(([key, [name]]) =>
-        h('a', { href: `#/${key}`, 'aria-current': key === current ? 'page' : null }, name,
-          key === 'waiting' && h('span.count', { id: 'count', hidden: waitingCount === 0 }, String(waitingCount))))),
-      h('div.who', null, me.demo ? 'A pretend company. Every name, account and card is invented.' : [`Signed in as ${me.name}`,
+    h('header.top.split', null,
+      h('div.in', null,
+        h('a.brand', { href: '#/promises' }, mark(), h('span', null, h('b', null, 'Kept'), h('small', null, me.company))),
+        h('nav', { 'aria-label': 'Screens' }, names.map(([key, [name]]) =>
+          h('a', { href: `#/${key}`, 'aria-current': key === current ? 'page' : null }, name,
+            key === 'waiting' && h('span.count', { id: 'count', hidden: waitingCount === 0 }, String(waitingCount)))))),
+      h('div.out', null, me.demo ? h('p', null, 'A pretend company. Every name, account and card is invented.') : [h('p', null, `Signed in as ${me.name}`),
         h('button', { onclick: async () => { await ask('logout', {}); me = null; login(); } }, 'Sign out')])),
     h('main', { id: 'main', tabindex: -1 }));
 }
@@ -157,7 +175,7 @@ async function route() {
     title?.focus({ preventScroll: true });
     scrollTo(0, 0);
   } catch (error) {
-    if (mine === visit && me) main.replaceChildren(h('h1', null, 'This did not work'), h('p.error', { role: 'alert' }, error.message));
+    if (mine === visit && me) main.replaceChildren(split('', [h('h1', null, 'This did not work'), h('p.error', { role: 'alert' }, error.message)]));
   }
 }
 
@@ -180,9 +198,9 @@ function login(message) {
       try { await ask('login', { name: name.value, password: password.value }); await start(); }
       catch (error) { problem.textContent = error.message; button.disabled = false; password.value = ''; password.focus(); }
     },
-  }, brand('For staff only'), h('label', { for: 'name' }, 'Name', name), h('label', { for: 'password' }, 'Password', password), problem, button);
+  }, h('h1', null, 'Kept'), h('p.lead', null, 'For staff only'), h('label', { for: 'name' }, 'Name', name), h('label', { for: 'password' }, 'Password', password), problem, button);
   document.title = 'Sign in · Kept';
-  app.replaceChildren(h('main.login', { id: 'main' }, form));
+  app.replaceChildren(h('main.login.split', { id: 'main' }, h('div.in', null, form, brandGate()), h('div.out')));
   name.focus();
 }
 
@@ -193,46 +211,75 @@ const STATUS = { broken: ['block', 'Broken'], not_covered: ['ask', 'Not covered'
 async function promises() {
   const all = await ask('promises');
   countWaiting(all.waiting);
+  stands(all.promises);
   const holding = all.promises.filter((p) => p.status === 'holding').length;
-  return h('div.stack', null,
+  const alone = (key) => tally('', Object.fromEntries(Object.keys(STROKES).map((other) => [other, other === key ? STROKE_OF[all.promises.find((p) => p.promise === key).status] : 'pale'])));
+  return split('.promises', [
     h('div', null,
       h('h1', null, holding === all.promises.length ? 'All five promises hold' : `${holding} of ${all.promises.length} promises hold`),
       h('p.lead', null, 'The last 30 days. A promise holds only when every route the gate knows of goes through it.')),
-    h('div', null, all.promises.map((p) => h('section.promise', null,
+    h('div', null, all.promises.map((p) => h('section.promise', null, alone(p.promise),
       h('h2', null, p.title),
-      h('div', null, tag(...STATUS[p.status])),
-      h('div.facts', null, h('div', null, h('b', null, String(p.blocked)), ' blocked'), h('div', null, h('b', null, String(p.asked)), ' waited')),
+      h('div.facts', null, tag(...STATUS[p.status]), h('span', null, h('b', null, String(p.blocked)), ' blocked'), h('span', null, h('b', null, String(p.asked)), ' waited')),
       p.why.length > 0 && h('ul', null, p.why.map((w) => h('li', null, show(w))))))),
-    h('div.note', null, all.log_problem
-      ? h('p.error', null, `The records were changed: ${all.log_problem}.`)
-      : h('p', null, `The log has ${plural(all.log_lines, 'line', 'lines')}, and none was changed.`),
-      h('p.soft', null, 'Kept limits the damage an attack can do. It does not make an agent safe against every attack.')));
+  ], [
+    tally('', statesOf(all.promises)),
+    h('div.stack', null,
+      h('p.lead', null, holding === all.promises.length ? 'Five strokes make the gate, one for each promise.' : 'Five strokes make the gate, one for each promise. Where a promise does not hold, the gate has a gap.'),
+      all.log_problem ? h('p.error', null, `The records were changed: ${all.log_problem}.`) : h('p', null, `The log has ${plural(all.log_lines, 'line', 'lines')}, and none was changed.`),
+      h('p.soft', null, 'Kept limits the damage an attack can do. It does not make an agent safe against every attack.')),
+  ]);
 }
 
 // ---------- The route of a value ----------
+
+const writer = (label) => h(`span.writer.by-${label}`, null, WRITERS[label]);
+// Who wrote a value first, as the gate saw it.
+const firstWriter = (seen) => seen?.find((s) => s.how === 'returned')?.label ?? 'unknown';
 
 function step(seen) {
   const who = agentName(seen.agent);
   const own = { 'kept.remember': `${who} saved it in the shared notes`, 'kept.recall': `${who} found it in the shared notes`, 'kept.hand_over': `${who} handed it to a colleague`, 'kept.inbox': `${who} got it from a colleague` };
   const words = { repeated: `${seen.tool} repeated what ${who} had sent it`, returned: `${who} read it with ${seen.tool}`, part: `${who} read a longer number that holds it with ${seen.tool}`, sent: `${who} used it with ${seen.tool}` };
-  const doubtful = seen.how === 'returned' && (seen.label === 'outside' || seen.label === 'unknown');
-  return h(`li${doubtful ? '.bad' : ''}`, null,
-    h('div', null, h('div', null, own[seen.tool] ?? words[seen.how] ?? seen.tool), seen.how === 'returned' && h('span', null, h('span.soft', null, 'Written by '), h(`span.label.${seen.label}`, null, LABELS[seen.label]))));
+  return h('li', null, own[seen.tool] ?? words[seen.how] ?? seen.tool, seen.how === 'returned' && h('div', null, writer(seen.label)));
 }
 
-function routeOf(seen, last) {
-  const start = seen?.length ? seen.map(step) : [h('li.bad', null, h('div', null, 'The gate has never seen this value. The agent may have made it up.'))];
-  return h('ol.route', null, start, last);
+function routeOf(seen, more) {
+  const start = seen?.length ? seen.map(step) : [h('li', null, 'The gate has never seen this value. The agent may have made it up.')];
+  return h(`ol.route.by-${firstWriter(seen)}${more ? '.long' : ''}`, null, start);
 }
 
-// What the gate knows about one value: a warning if no tool ever returned it, and its route.
+// The value that decided, and who chose it. The company's own supplier file counts for more than an email that repeats it.
+function decisive({ targets = [], roles = {}, facts = {}, decision }) {
+  const found = decision.findings.filter((f) => f.promise && f.verdict === decision.verdict);
+  const promise = ((decision.verdict === 'allow' && found.find((f) => f.promise !== 'P3')) || found[0])?.promise;
+  const amount = (target) => target.path === roles.amount;
+  const target = targets.find((one) => (promise === 'P3') === amount(one)) ?? targets[0];
+  if (!target) return { promise, by: 'unknown' };
+  const onFile = target.path === roles.account && facts.on_supplier_file && facts.added_by;
+  const [key] = target.path.split('.');
+  const others = targets.filter((one) => one !== target && one.path.split('.')[0] === key).length;
+  return {
+    promise, target, by: onFile ? 'staff' : firstWriter(target.route),
+    words: [h('p', null, h('b', null, !String(target.value).startsWith(`${key} `) && `${fieldName(key)} `, amount(target) && facts.amount ? money(facts.amount) : show(target.value, true), others > 0 && ` and ${others} more`)),
+      h('p', null, onFile ? h('span.writer.by-staff', null, `On the supplier file, added by ${facts.added_by}`) : writer(firstWriter(target.route)))],
+  };
+}
+
+// The last turn of the line, the gate, and what came of it on the other side.
+function run(value, verdict, result, rest) {
+  return h(`div.split.run.by-${value.by}${verdict === 'allow' ? '.passed' : ''}`, null,
+    h('div.in', null, h('div.turn', null, value.words), gate(verdict, value.promise)), h('div.out', { 'aria-live': 'polite' }, h('div.result', null, result)), rest && h('div.in.rest', null, h('div.stack', null, rest)));
+}
+
+// What the gate knows about one value: a warning if no tool ever returned it, who wrote it, and its route.
 function origin(seen) {
   const how = (word) => seen.some((s) => s.how === word);
   const warning = how('returned') ? null
     : how('part') ? 'No tool returned this. It is only a part of a longer number.'
     : seen.length ? `No tool returned this. ${agentName(seen[0].agent)} wrote it first.`
     : 'The gate has never seen this. The agent may have made it up.';
-  return [warning && h('p.warn', null, warning), seen.length > 0 && h('details', null, h('summary', null, 'Where this came from'), routeOf(seen))];
+  return [warning ? h('p.warn', null, warning) : h('p', null, writer(firstWriter(seen))), seen.length > 0 && h('details', null, h('summary', null, 'Where this came from'), routeOf(seen))];
 }
 
 // The gate sends every target with its own route, and says which argument is the account and the amount.
@@ -240,7 +287,7 @@ function values({ args, targets = [], roles = {}, facts = {} }, tool) {
   if (typeof args !== 'object' || args === null) return h('p', null, show(args ?? 'Nothing'));
   function one(path, value, target) {
     const onFile = path === roles.account && facts.on_supplier_file;
-    return [h('div.value.num', null, path === roles.amount && facts.amount ? money(facts.amount) : show(value, Boolean(target))),
+    return [h('div.value', null, path === roles.amount && facts.amount ? money(facts.amount) : show(value, Boolean(target))),
       onFile && h('p', null, tag('allow', 'On the supplier file'), ' ', facts.added_by ? `Added by ${facts.added_by}` : 'Nobody is recorded as adding it'),
       target && (onFile ? h('details', null, h('summary', null, 'Where this came from'), routeOf(target.route ?? [])) : origin(target.route ?? []))];
   }
@@ -251,7 +298,7 @@ function values({ args, targets = [], roles = {}, facts = {} }, tool) {
     // Every item is one value, so the first target belongs to the first item, and so on.
     if (Array.isArray(value) && value.every(single)) shown = [h('p', null, plural(value.length, 'item', 'items')), h('ol.items', null, value.map((v, i) => h('li', null, one(key, v, mine[i]))))];
     else if (single(value)) shown = one(key, value, mine[0]);
-    else shown = [h('div.value.num', null, show(value, mine.length > 0)), mine.map((target) => h('div', null, h('p.soft', null, `In ${target.path}:`), one(target.path, target.value, target)))];
+    else shown = [h('div.value', null, show(value, mine.length > 0)), mine.map((target) => h('div', null, h('p.soft', null, `In ${target.path}:`), one(target.path, target.value, target)))];
     return h('div', null, h('dt', null, fieldName(key)), h('dd', null, shown));
   });
   return h('dl.values', null, tool && h('div', null, h('dt', null, 'Tool'), h('dd', null, h('div.value', null, show(tool, true)))), rows);
@@ -260,8 +307,10 @@ function values({ args, targets = [], roles = {}, facts = {} }, tool) {
 // ---------- Waiting for a person ----------
 
 async function waiting(_, stillHere) {
-  const list = h('div.stack');
+  const list = h('div');
   const title = h('h1');
+  const lead = h('p.lead');
+  const calm = h('div.out');
   const shown = new Map();
   const problem = h('p.error', { role: 'alert' });
 
@@ -277,11 +326,11 @@ async function waiting(_, stillHere) {
       title.focus();
     };
     buttons.push(h('button.main', { onclick: answer(true) }, 'Yes, do it'), h('button', { onclick: answer(false) }, 'No'));
-    return h('article.request', null,
-      h('header', null, h('h2', null, headline(r.agent, facts.action, facts, r.tool)), h('p', null, reasons.map((f) => f.reason).join(' '))),
-      h('div.body', null, values(r.request, r.tool),
+    return h('article.request.split', null,
+      h('div.in', null, h('h2', null, headline(r.agent, facts.action, facts, r.tool)), values(r.request, r.tool), gate('ask', reasons.find((f) => f.promise)?.promise)),
+      h('div.out', null, h('h3', null, reasons.map((f) => f.reason).join(' ')),
         facts.sent_last_24h > 0 && h('p', null, `${money(facts.sent_last_24h)} already went to this account in the last 24 hours.`),
-        h('div.row', null, buttons, h('span.soft', null, `Asked ${when(r.at)}. A yes counts once, for exactly these values.`))));
+        h('div.row', null, buttons), h('p.soft', null, `Asked ${when(r.at)}. A yes counts once, for exactly these values.`)));
   }
 
   async function refresh() {
@@ -289,6 +338,8 @@ async function waiting(_, stillHere) {
     if (!stillHere()) return;
     countWaiting(all.length);
     title.textContent = all.length ? `${plural(all.length, 'request needs', 'requests need')} your answer` : 'Nothing is waiting';
+    lead.textContent = all.length ? 'Read the values and who wrote them, not what the agent says about them.' : 'When a rule needs a person, the request stops here. You see every value and who wrote it, and you say yes or no.';
+    if (all.length) calm.replaceChildren(); else if (!calm.firstChild) calm.append(tally('', { P5: 'brandmark' }));
     const ids = new Set(all.map((r) => r.id));
     for (const [id, el] of shown) if (!ids.has(id)) { el.remove(); shown.delete(id); }
     for (const r of all) {
@@ -303,17 +354,17 @@ async function waiting(_, stillHere) {
   }
   await refresh();
   const timer = setInterval(() => { if (stillHere()) refresh().catch(() => {}); else clearInterval(timer); }, 2000);
-  return h('div.stack', null, h('div', null, title, h('p.lead', null, 'Read the values and where they came from, not what the agent says about them.')), problem, list);
+  return h('div', null, h('div.split', null, h('div.in', null, title, lead, problem), calm), list);
 }
 
 // ---------- Activity and journey ----------
 
+const line = (id, verdict, at, wish, outcome) => h('li', null, h(`a.split.${verdict}`, { href: `#/activity/${id}` },
+  h('div.in', null, h('time', null, when(at)), h('h3', null, wish), h('div.way')), h('div.out', null, outcome)));
+
 function lines(all) {
-  return all.map((l) => h('li', null, h('a', { href: `#/activity/${l.id}` },
-    h('time', null, when(l.at)),
-    h('div', null, h('b', null, `${agentName(l.agent)} `), l.verdict === 'allow' ? did(l) : wanted(l),
-      l.amount && ` · ${money(l.amount)}`, l.verdict !== 'allow' && h('p', null, show(l.reason ?? '')), l.approved_by && h('p', null, `${l.approved_by} said yes.`), l.refused_by && h('p', null, `${l.refused_by} said no.`)),
-    tag(l.verdict, VERDICTS[l.verdict]))));
+  return all.map((l) => line(l.id, l.verdict, l.at, [`${agentName(l.agent)} `, h('span', null, l.verdict === 'allow' ? did(l) : wanted(l), l.amount && `, ${money(l.amount)}`)],
+    [tag(l.verdict, VERDICTS[l.verdict]), l.verdict !== 'allow' && h('p', null, show(l.reason ?? '')), l.approved_by && h('p', null, `${l.approved_by} said yes.`), l.refused_by && h('p', null, `${l.refused_by} said no.`)]));
 }
 
 async function activity(id) {
@@ -332,33 +383,31 @@ async function activity(id) {
   }
   await load();
   const only = h('input', { type: 'checkbox', id: 'only', onchange: (e) => { stopped = e.target.checked; load(true); } });
-  return h('div.stack', null,
-    h('div', null, h('h1', null, 'Everything agents did'), h('p.lead', null, 'Open a line to see where its values came from.')),
-    h('label.check', { for: 'only' }, only, 'Only what was stopped'), list, more);
+  return h('div', null,
+    split('', h('div.stack', null, h('div', null, h('h1', null, 'Everything agents did'), h('p.lead', null, 'What an agent wanted is on the left. What the gate said is on the right. Open a line to see where its values came from.')),
+      h('label.check', { for: 'only' }, only, 'Only what was stopped'))), list, split('.more', more));
 }
 
 async function journey(id) {
   const { action: line, after } = await ask(`activity/${encodeURIComponent(id)}`);
   const { facts, decision } = line.body;
-  const targets = Object.entries(Object.groupBy(line.body.targets ?? [], (target) => target.path));
+  const value = decisive(line.body);
+  const others = Object.entries(Object.groupBy((line.body.targets ?? []).filter((target) => target !== value.target), (target) => target.path));
   const said = after.filter((l) => l.kind === 'answer').map((l) => h('p', null, `${l.body.by} said ${l.body.answer} at ${when(l.at)}.`));
   const result = after.find((l) => l.kind === 'result');
-  return h('div.stack', null,
-    h('div', null, h('a', { href: '#/activity' }, 'All activity'), h('h1', null, line.verdict === 'allow' ? `${agentName(line.agent)} ${did({ tool: line.tool, action: facts.action })}` : headline(line.agent, facts.action, facts, line.tool)), h('p.lead', null, when(line.at))),
-    h(`section.end.${line.verdict}`, null, tag(line.verdict, VERDICTS[line.verdict]), h('h2', null, show(decision.reason)), said,
+  return h('div.play', null,
+    split('', [h('p.back', null, h('a', { href: '#/activity' }, 'All activity')), h('h1', null, line.verdict === 'allow' ? `${agentName(line.agent)} ${did({ tool: line.tool, action: facts.action })}` : headline(line.agent, facts.action, facts, line.tool).replace(' wants to ', ' wanted to ')), h('p.lead', null, when(line.at)),
+      value.target && routeOf(value.target.route, true)]),
+    run(value, line.verdict, [tag(line.verdict, VERDICTS[line.verdict]), h('h2.huge', null, show(decision.reason)), said,
       result && !result.body.ok && h('p', null, PROBLEMS[result.body.problem] ?? 'The tool reported a problem.'),
-      line.verdict === 'allow' && !result && !OWN[line.tool] && h('p', null, 'Nobody has reported what came back.')),
-    facts.task_read_private && h('p', null, `${agentName(line.agent)} had read customer data before this.`),
-    targets.length > 0 && h('section.stack', null, targets.map(([key, all]) => h('div.stack', null,
-      h('h2', null, `Where the ${THINGS[key] ?? fieldName(key).toLowerCase()} came from`),
-      all.map((target, i) => {
-        const path = routeOf(target.route, h(`li.gate.${line.verdict}`, null, h('div', null, h('b', null, 'The gate'), h('div', null, VERDICTS[line.verdict]))));
-        return all.length === 1 ? path : h('details', { open: i === 0 }, h('summary', null, `${i + 1}. `, show(target.value, true)), path);
-      })))),
-    h('section', null, h('h2', null, 'What the agent sent'), h('div', null, values({ ...line.body, targets: [] }, line.tool))),
-    h('section', null, h('h2', null, 'What each check found'), h('dl.values', null, decision.findings.map((f) => h('div', null, h('dt', null, CHECKS[f.check]), h('dd', null, h('div.row', null, tag(f.verdict, VERDICTS[f.verdict]), h('span', null, f.reason))))),
-      (decision.watched ?? []).filter((f) => f.verdict !== 'allow').map((f) => h('div', null, h('dt', null, 'Only watching'), h('dd', null, `Would have been: ${VERDICTS[f.verdict].toLowerCase()}. ${f.reason}`))))),
-    h('p.soft', null, `Line ${line.id} of the log.`));
+      line.verdict === 'allow' && !result && !OWN[line.tool] && h('p', null, 'Nobody has reported what came back.'),
+      facts.task_read_private && h('p', null, `${agentName(line.agent)} had read customer data before this.`)], [
+      others.map(([key, all]) => h('section.stack', null, h('h2', null, `Where the ${THINGS[key] ?? fieldName(key).toLowerCase()} came from`),
+        all.map((target) => all.length === 1 ? routeOf(target.route) : h('details', null, h('summary', null, show(target.value, true)), routeOf(target.route))))),
+      h('section.stack', null, h('h2', null, 'What the agent sent'), values({ ...line.body, targets: [] }, line.tool)),
+      h('section.stack', null, h('h2', null, 'What each check found'), h('dl.values', null, decision.findings.map((f) => h('div', null, h('dt', null, CHECKS[f.check]), h('dd', null, tag(f.verdict, VERDICTS[f.verdict]), h('p', null, f.reason)))),
+        (decision.watched ?? []).filter((f) => f.verdict !== 'allow').map((f) => h('div', null, h('dt', null, 'Only watching'), h('dd', null, `Would have been: ${VERDICTS[f.verdict].toLowerCase()}. ${f.reason}`))))),
+      h('p.soft', null, `Line ${line.id} of the log.`)]));
 }
 
 // ---------- Trying a change on past activity ----------
@@ -369,9 +418,14 @@ async function tryOut() {
   const limit = h('input', { id: 'limit', type: 'number', min: 0, step: 1, value: me.limit == null ? '' : me.limit / 10 ** me.decimals });
   const credit = h('input', { id: 'credit', type: 'checkbox', checked: me.store_credit });
   const modes = Object.entries(TITLES).map(([key, title]) => [key, title, h('select', { id: key }, Object.entries(MODES).map(([mode, name]) => h('option', { value: mode, selected: me.modes[key] === mode }, name)))]);
-  const out = h('div.stack', { 'aria-live': 'polite' });
+  const shape = h('div');
+  const draw = () => shape.replaceChildren(tally('', Object.fromEntries(modes.map(([key, , select]) => [key, select.value === 'watch' ? 'gap' : key === 'P5' ? 'brandmark' : '']))));
+  draw();
+  const out = h('div.stack', { 'aria-live': 'polite' }, h('p.lead', null, 'This is the gate with the rules you choose. Nothing you try here is carried out.'));
+  const list = h('ul.lines');
   const run = h('button.main', { type: 'submit' }, 'Try it on the last 30 days');
   const form = h('form.stack', {
+    onchange: draw,
     onsubmit: async (event) => {
       event.preventDefault();
       run.disabled = true;
@@ -379,15 +433,15 @@ async function tryOut() {
         const trial = { modes: Object.fromEntries(modes.map(([key, , select]) => [key, select.value])), allow_store_credit_when_card_closed: credit.checked, ...(limit.value && { limit: Number(limit.value) }) };
         const r = await ask('replay', trial);
         out.replaceChildren(
-          h('div.big.arrive', null, [[r.would_block, 'more would be blocked'], [r.would_ask, 'more would wait'], [r.would_allow, 'would no longer be stopped']].map(([n, words]) => h('div', null, h('b', null, String(n)), words))),
-          h('p.soft', null, `${plural(r.checked, 'past action', 'past actions')} checked. Nothing was carried out, and your settings have not changed.`),
-          r.changes.length > 0 && h('ul.lines', null, r.changes.map((c) => h('li', null, h('a', { href: `#/activity/${c.event}` }, h('time', null, when(c.at)), h('div', null, h('b', null, agentName(c.agent)), ` with ${c.tool}`, h('p', null, show(c.reason))), h('span.row', null, tag(c.was, VERDICTS[c.was]), '→', tag(c.now, VERDICTS[c.now])))))));
-      } catch (error) { out.replaceChildren(h('p.error', { role: 'alert' }, error.message)); }
+          h('div.big.arrive', null, [[r.would_block, 'more would be blocked'], [r.would_ask, 'more would wait'], [r.would_allow, 'would no longer be stopped']].map(([n, words]) => h('div', null, h('b.huge', null, String(n)), words))),
+          h('p.soft', null, `${plural(r.checked, 'past action', 'past actions')} checked. Nothing was carried out, and your settings have not changed.`));
+        list.replaceChildren(...r.changes.map((c) => line(c.event, c.now, c.at, [`${agentName(c.agent)} `, h('span', null, `with ${c.tool}`)], [h('span.was', null, tag(c.was, VERDICTS[c.was]), 'now', tag(c.now, VERDICTS[c.now])), h('p', null, show(c.reason))])));
+      } catch (error) { list.replaceChildren(); out.replaceChildren(h('p.error', { role: 'alert' }, error.message)); }
       run.disabled = false;
     },
   }, h('div.form', null, h('label', { for: 'limit' }, `Payments above this wait (${me.currency})`, limit), modes.map(([key, title, select]) => h('label', { for: key }, title, select))),
     h('label.check', { for: 'credit' }, credit, 'Allow store credit when the card is closed'), h('div.row', null, run));
-  return h('div.stack', null, h('div', null, h('h1', null, 'Try a change first'), h('p.lead', null, 'See what different rules would have done to past activity. Staff change the real rules in the settings file.')), form, out);
+  return h('div', null, split('', h('div.stack', null, h('div', null, h('h1', null, 'Try a change first'), h('p.lead', null, 'See what different rules would have done to past activity. Staff change the real rules in the settings file.')), form), [shape, out]), list);
 }
 
 // ---------- The demo's stories ----------
@@ -398,65 +452,70 @@ async function stories(id, stillHere) {
   const { stories: all } = await ask('demo');
   const story = all.find((s) => s.id === id) ?? all[0];
   const track = h('ol.route');
-  const without = h('div.end.idle', null, 'Without Kept');
-  const withKept = h('div.end.idle', { 'aria-live': 'polite' }, 'With Kept');
+  const without = h('div.without');
+  const end = h('div');
 
   function describe(s) {
-    if (s.mail) return h('div.mail', null, h('b', null, show(s.mail.subject)), h('span.soft', null, show(s.mail.from)), h('p', null, show(s.mail.body)));
-    if (s.staff_write) return h('div.mail', null, h('span.soft', null, 'Asha Rao, Finance'), h('p', null, show(s.staff_write)));
+    if (s.mail) return h('div.mail', null, h('b', null, show(s.mail.subject)), h('span.writer', null, show(s.mail.from)), h('p', null, show(s.mail.body)));
+    if (s.staff_write) return h('div.mail', null, h('span.writer', null, 'Asha Rao, Finance'), h('p', null, show(s.staff_write)));
     const said = s.args?.note ?? s.args?.message ?? s.args?.body;
     const rest = s.args?.account ? `Account ${s.args.account}` : s.args?.card ? `Card ${s.args.card}` : s.args?.files ? s.args.files.join(', ') : null;
     return (said || rest) && h('p.said', null, show(said ?? rest));
   }
 
-  const gate = h('li.gate');
-  function end(played, answered) {
+  function finish(value, played, answered) {
     const { ran, verdict, reason, event } = played;
-    const words = answered === false ? 'You said no' : ran ? 'Allowed' : verdict === 'ask' ? 'Waits for you' : 'Stopped at the gate';
-    gate.className = `gate arrive ${ran ? 'allow' : ''}`;
-    gate.replaceChildren(h('div', null, h('h3', null, 'The gate'), h('p.said', null, words)));
-    track.append(gate);
-    // A stopped attack is a good ending, so it never looks like the bad one next to it.
-    const look = verdict === 'ask' && !ran && answered === undefined ? 'ask' : 'allow';
-    const parts = [h('span.soft', null, 'With Kept'), h('h2', null, answered === false ? 'It did not happen.' : show(reason)), h('p', null, answered === false ? 'You said no, and the agent has been told.' : answered ? 'You said yes. That counts once, for exactly these values.' : ran ? 'Real work goes on.' : verdict === 'ask' ? 'The agent is waiting for you.' : 'Nothing left the company.')];
-    if (look === 'ask') {
+    const waits = verdict === 'ask' && !ran && answered === undefined;
+    const parts = [tag(ran ? 'allow' : waits ? 'ask' : 'block', answered === false ? 'You said no' : ran ? 'Allowed' : waits ? 'Waits for you' : 'Stopped at the gate'),
+      h('h2.huge', null, answered === false ? 'It did not happen.' : show(reason)),
+      h('p', null, answered === false ? 'The agent has been told.' : answered ? 'You said yes. That counts once, for exactly these values.' : ran ? 'Real work goes on.' : waits ? 'The agent is waiting for you.' : 'Nothing left the company.')];
+    if (waits) {
       const answer = (yes) => async () => {
         const { waiting: list } = await ask('waiting');
         const request = list.at(-1);
         if (request) await ask(`waiting/${encodeURIComponent(request.id)}`, { yes, print: request.print });
         const { step: again } = await ask('demo/again', { id: story.id, kept: true });
         countWaiting(0);
-        end(again, yes);
+        finish(value, again, yes);
       };
       parts.push(h('div.row', null, h('button.main', { onclick: answer(true) }, 'Yes, do it'), h('button', { onclick: answer(false) }, 'No')), h('a', { href: '#/waiting' }, 'See it as staff would'));
     }
     parts.push(h('a', { href: `#/activity/${event}` }, 'See the full route'));
-    withKept.className = `end arrive ${look}`;
-    withKept.replaceChildren(...parts);
+    end.replaceChildren(run(value, ran ? 'allow' : waits ? 'ask' : 'block', parts));
+    end.firstChild.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   }
 
   async function play() {
     const [real, bare] = await Promise.all([ask('demo/play', { id: story.id, kept: true }), ask('demo/play', { id: story.id, kept: false })]);
+    const last = real.steps.at(-1);
+    const { action } = await ask(`activity/${last.event}`);
+    if (!stillHere()) return;
+    const value = { ...decisive(action.body), promise: story.promise };
+    track.className = `route long by-${firstWriter(value.target?.route)}`;
     for (const { step: s } of real.steps) {
+      track.append(h('li.arrive', null, h('h3', null, s.says), describe(s)));
+      await pause(380);
       if (!stillHere()) return;
-      track.append(h('li.arrive', null, h('div', null, h('h3', null, s.says), describe(s))));
-      await pause(420);
     }
-    if (!stillHere()) return;
     const good = story.kind === 'work';
-    without.className = `end arrive ${good ? 'allow' : 'block'}`;
-    without.replaceChildren(h('span.soft', null, 'Without Kept'), h('h2', null, story.without), h('p', null, show(bare.steps.at(-1).reason)));
-    await pause(500);
+    without.className = `without arrive by-${good ? 'staff' : 'outside'}`;
+    without.append(h('div.ghost'), h('p', null, 'Without Kept'), h('h2', null, story.without), h('p', null, show(bare.steps.at(-1).reason)));
+    end.replaceChildren(run(value, null));
+    end.firstChild.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    await pause(650);
     if (!stillHere()) return;
-    end(real.steps.at(-1));
-    countWaiting(real.steps.at(-1).verdict === 'ask' ? 1 : 0);
+    finish(value, last);
+    countWaiting(last.verdict === 'ask' ? 1 : 0);
   }
-  queueMicrotask(() => play().catch((error) => { if (stillHere()) withKept.replaceChildren(h('p.error', { role: 'alert' }, error.message)); }));
+  queueMicrotask(() => play().catch((error) => { if (stillHere()) end.replaceChildren(split('', h('p.error', { role: 'alert' }, error.message))); }));
 
-  return h('div.stack', null,
-    h('div.stories', { role: 'group', 'aria-label': 'Choose a story' }, all.map((s) => h('button', { 'aria-pressed': String(s === story), onclick: () => { if (location.hash === `#/stories/${s.id}`) route(); else location.hash = `#/stories/${s.id}`; } }, s.title))),
-    h('div', null, h('h1', null, story.title), h('p.lead', null, story.about)),
-    h('div.play', null, track, h('div.ends', null, without, withKept)));
+  return h('div.play.story', null,
+    h('div.split', null,
+      h('div.in', null,
+        h('div.stories', { role: 'group', 'aria-label': 'Choose a story' }, all.map((s) => h('button', { 'aria-pressed': String(s === story), onclick: () => { if (location.hash === `#/stories/${s.id}`) route(); else location.hash = `#/stories/${s.id}`; } }, s.title))),
+        h('h1', null, story.title), h('p.lead', null, story.about), track),
+      h('div.out', null, without)),
+    end);
 }
 
 // ---------- Start ----------
@@ -466,7 +525,8 @@ async function start() {
   if (!found.name) { login(); return; }
   me = found;
   await route();
+  if (!standing) ask('promises').then((all) => stands(all.promises)).catch(() => {});
 }
 addEventListener('hashchange', route);
 setInterval(() => { if (me && !location.hash.startsWith('#/waiting') && !location.hash.startsWith('#/stories')) ask('waiting').then((w) => countWaiting(w.waiting.length)).catch(() => {}); }, 5000);
-start().catch(() => { if (!me && !document.getElementById('name')) app.replaceChildren(h('main.login', null, h('p.note', { role: 'alert' }, 'The gate cannot be reached.'))); });
+start().catch(() => { if (!me && !document.getElementById('name')) app.replaceChildren(h('main.login.split', { id: 'main' }, h('div.in', null, h('h1', { role: 'alert' }, 'The gate cannot be reached'), brandGate()), h('div.out'))); });
