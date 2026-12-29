@@ -15,6 +15,31 @@ it cannot do, is in the [README](https://github.com/vineethnj/keptgate#readme) a
 [LIMITS.md](https://github.com/vineethnj/keptgate/blob/main/docs/LIMITS.md). This is an early version,
 and no outside security firm has checked it.
 
+## Connect an agent with MCP
+
+An agent that can use a web address connects to `http://127.0.0.1:4700/mcp`, with its own key. An agent
+that can only start a local program gets this instead:
+
+```json
+{
+  "mcpServers": {
+    "kept": {
+      "command": "uvx",
+      "args": ["keptgate", "connect"],
+      "env": { "KEPT_KEY": "THE-KEY-OF-THIS-AGENT" }
+    }
+  }
+}
+```
+
+`uvx` comes with [uv](https://docs.astral.sh/uv/). If you installed Kept with pip, write `keptgate` as the
+command and only `connect` in `args`.
+
+`connect` only passes messages on. The gate itself must already run, with `keptgate serve`, and
+`keptgate key` makes the key.
+
+<!-- mcp-name: io.github.vineethnj/keptgate -->
+
 ## For tools that are Python functions
 
 If your tools are MCP servers, you do not need this part: connect the agent to the gate instead.

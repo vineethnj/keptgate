@@ -29,6 +29,11 @@ def _project() -> dict:
     rust = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["workspace"]["package"]
     if project["version"] != rust["version"]:
         raise SystemExit(f"pyproject.toml says version {project['version']}, but Cargo.toml says {rust['version']}")
+    listed = json.loads((ROOT / "server.json").read_text("utf-8"))  # The entry in the MCP Registry.
+    if {listed["version"], *(package["version"] for package in listed["packages"])} != {project["version"]}:
+        raise SystemExit(f"server.json must say version {project['version']}, in both places")
+    if f"<!-- mcp-name: {listed['name']} -->" not in (HERE / project["readme"]).read_text("utf-8"):
+        raise SystemExit(f"{project['readme']} must hold the name from server.json, or the registry refuses the package")
     return project
 
 

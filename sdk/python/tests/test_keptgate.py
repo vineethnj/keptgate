@@ -159,6 +159,32 @@ class WithGate(unittest.TestCase):
                 kept.tool("bank.pay")(lambda account, amount: self.paid.append(account))("501003", 5)
         self.assertEqual(self.paid, [])
 
+    def test_an_agent_that_starts_a_local_program_reaches_the_gate(self) -> None:
+        asks = [
+            {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}},
+            {"method": "notifications/initialized"},
+            {"id": 2, "method": "tools/list"},
+        ]
+
+        def connect(url: str, **key: str) -> subprocess.CompletedProcess:
+            lines = "".join(json.dumps({"jsonrpc": "2.0", **ask}) + "\n" for ask in asks)
+            clean = {k: v for k, v in os.environ.items() if k != "KEPT_KEY"}
+            return subprocess.run([PROGRAM, "connect", "--url", url], input=lines, env={**clean, **key}, capture_output=True, encoding="utf-8", timeout=60)
+
+        def answers(url: str, key: str) -> dict:
+            return {answer["id"]: answer for answer in map(json.loads, connect(url, KEPT_KEY=key).stdout.splitlines())}
+
+        gate = f"{self.kept._url}/mcp"
+        good = answers(gate, self.kept._key)
+        self.assertEqual(sorted(good), [1, 2])  # A notification gets no answer.
+        self.assertIn("serverInfo", good[1]["result"])
+        self.assertIn("tools", good[2]["result"])
+        for url, key, why in ((gate, "wrong", "does not know this key"), (f"http://127.0.0.1:{free_port()}/mcp", "x", "cannot be reached")):
+            self.assertIn(why, answers(url, key)[1]["error"]["message"])
+        without = connect(gate)
+        self.assertEqual((without.returncode, without.stdout), (1, ""))
+        self.assertIn("KEPT_KEY", without.stderr)
+
     def test_values_the_gate_cannot_read_are_refused(self) -> None:
         for odd in (object(), float("nan")):
             with self.assertRaises(Blocked):
