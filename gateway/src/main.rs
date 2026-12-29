@@ -6,11 +6,12 @@ use keptgate::console::{Console, Demo, Live, fresh, hash_password};
 use keptgate::engine::{ApprovedTool, ApprovedTools, Engine};
 use keptgate::scenario::{Kind, Scenario, read_folder, score};
 use keptgate::store::{Store, random_name};
+use keptgate::terminal::{Person, StaffDoor, answer_all, careful_client};
 use keptgate::values::is_hidden;
 use keptgate::{agents, company, mcp, report};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,7 +52,23 @@ enum Command {
         all: bool,
     },
     /// Run the gate
-    Serve,
+    Serve {
+        /// Stop when the program that started this one ends or closes the input
+        #[arg(long)]
+        with_parent: bool,
+    },
+    /// Read what waits for a person, and say yes or no, without opening the screens
+    Waiting {
+        /// Your name, as it was given to `keptgate staff add`
+        #[arg(long)]
+        by: Option<String>,
+        /// Stay, and show new requests as they come
+        #[arg(long)]
+        watch: bool,
+        /// The address of the staff screens, if it is not the one in the settings file
+        #[arg(long)]
+        url: Option<String>,
+    },
     /// Make a key for an agent. Use @orchestrator for the program that runs the agents.
     Key { agent: String },
     /// Manage the people who may sign in
@@ -105,7 +122,8 @@ async fn run(cli: Cli) -> Done {
         Command::Init => init(file),
         Command::Check => check(file).await,
         Command::Approve { by, all } => approve(file, &by, all).await,
-        Command::Serve => serve(file).await,
+        Command::Serve { with_parent } => serve(file, with_parent).await,
+        Command::Waiting { by, watch, url } => waiting(file, by, watch, url).await,
         Command::Key { agent } => key(file, &agent),
         Command::Staff { change } => staff(file, &change),
         Command::Connect { url } => connect(&url).await,
@@ -339,9 +357,29 @@ async fn listen(address: &str) -> Result<TcpListener, String> {
     TcpListener::bind(address).await.map_err(|e| format!("cannot listen on {address}: {e}"))
 }
 
-async fn run_doors(live: Live, console: Arc<Console>, for_agents: TcpListener, for_staff: TcpListener) -> Done {
-    let stop = || async {
-        let _ = tokio::signal::ctrl_c().await;
+async fn run_doors(live: Live, console: Arc<Console>, for_agents: TcpListener, for_staff: TcpListener, with_parent: bool) -> Done {
+    let (parent, ended) = tokio::sync::watch::channel(false);
+    if with_parent {
+        // The input closes however the other program ends, even if it crashes. A thread of its own does
+        // not hold up the end of this program.
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            let _ = parent.send(true);
+        });
+    }
+    let parent_gone = || {
+        let mut ended = ended.clone();
+        async move {
+            if ended.wait_for(|ended| *ended).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    let stop = || {
+        let parent_gone = parent_gone();
+        async move {
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, () = parent_gone => {} }
+        }
     };
     let tidy = {
         let live = live.clone();
@@ -356,25 +394,35 @@ async fn run_doors(live: Live, console: Arc<Console>, for_agents: TcpListener, f
     };
     let agents = axum::serve(for_agents, agents::router(live)).with_graceful_shutdown(stop());
     let staff = axum::serve(for_staff, console.router()).with_graceful_shutdown(stop());
-    let (a, b) = tokio::join!(agents.into_future(), staff.into_future());
+    // Somebody who keeps a connection open must not keep the gate alive when its program has ended.
+    let too_late = async {
+        parent_gone().await;
+        tokio::time::sleep(Duration::from_secs(8)).await;
+    };
+    let done = tokio::select! {
+        (a, b) = async { tokio::join!(agents.into_future(), staff.into_future()) } => a.and(b),
+        () = too_late => Ok(()),
+    };
     tidy.abort();
-    a.and(b).map_err(|e| e.to_string())
+    done.map_err(|e| e.to_string())
 }
 
-async fn serve(file: &Path) -> Done {
+async fn serve(file: &Path, with_parent: bool) -> Done {
     let config = Config::read(file)?;
     // Two gates with the same data would each see only half of what agents read.
     let lock_path = config.path(&config.gate.data).with_extension("lock");
     let lock = std::fs::File::create(&lock_path).map_err(|e| format!("{}: {e}", lock_path.display()))?;
     lock.try_lock().map_err(|_| "another gate is already running with these settings".to_owned())?;
 
-    let engine = Arc::new(open_engine(config)?);
+    let mut engine = open_engine(config)?;
+    engine.inside_a_program = with_parent;
+    let engine = Arc::new(engine);
     engine.log_start()?;
     let (hosts, https) = engine.config.staff_hosts();
     let (for_agents, for_staff) = (listen(&engine.config.gate.agents_listen).await?, listen(&engine.config.gate.staff_listen).await?);
     println!("Kept is running for {}.", visible(&engine.config.company.name));
     println!("  Agents connect to  http://{}/mcp", engine.config.gate.agents_listen);
-    println!("  Staff sign in at   {}://{}", if https { "https" } else { "http" }, hosts[0]);
+    println!("  Staff sign in at   {}, or answer in a terminal with `keptgate waiting`", engine.config.staff_url());
     if let Some(problem) = engine.trouble() {
         println!("  {problem}");
     }
@@ -386,7 +434,7 @@ async fn serve(file: &Path) -> Done {
         Err(why) => println!("  The state of the promises is not known: {}", visible(&why)),
     }
     let live = Live::new(engine);
-    let done = run_doors(live.clone(), Console::new(live, hosts, https, None), for_agents, for_staff).await;
+    let done = run_doors(live.clone(), Console::new(live, hosts, https, None), for_agents, for_staff, with_parent).await;
     drop(lock);
     done
 }
@@ -412,13 +460,68 @@ async fn demo(port: u16) -> Done {
     println!("\nPress Ctrl+C to stop.");
     let live = Live::new(engine);
     let hosts = ["localhost", "127.0.0.1", "[::1]"].map(|h| format!("{h}:{port}")).to_vec();
-    run_doors(live.clone(), Console::new(live, hosts, false, Some(demo)), for_agents, for_staff).await
+    run_doors(live.clone(), Console::new(live, hosts, false, Some(demo)), for_agents, for_staff, false).await
+}
+
+struct Terminal;
+
+impl Person for Terminal {
+    fn say(&mut self, text: &str) {
+        println!("{text}");
+    }
+
+    fn ask(&mut self, question: &str) -> Option<String> {
+        print!("{question}");
+        std::io::stdout().flush().ok()?;
+        let mut answer = String::new();
+        (std::io::stdin().lock().read_line(&mut answer).ok()? > 0).then_some(answer)
+    }
+
+    fn columns(&self) -> Option<usize> {
+        terminal_size::terminal_size().map(|(terminal_size::Width(columns), _)| columns.into())
+    }
+}
+
+async fn waiting(file: &Path, by: Option<String>, watch: bool, url: Option<String>) -> Done {
+    let url = match url {
+        Some(url) => url,
+        None => Config::read(file)?.staff_url(),
+    };
+    if !std::io::stdin().is_terminal() {
+        return Err("a person must answer, so run this in a terminal".into());
+    }
+    let mut door = StaffDoor::new(&url)?;
+    let mut me = door.me().await?;
+    if me.name.is_none() {
+        let name = by.or_else(|| Terminal.ask("Your name: ")).unwrap_or_default();
+        let password = rpassword::prompt_password("Your password: ").map_err(|e| e.to_string())?;
+        door.sign_in(&name, &password).await?;
+        me = door.me().await?;
+    }
+    // On Windows the password question leaves the cursor one column too far.
+    println!(
+        "\rSigned in as {}. Read the values and where they came from, not what the agent says about them.",
+        visible(me.name.as_deref().unwrap_or_default())
+    );
+    println!("Text behind a bar ( | ) was written by the agent or by somebody else, not by Kept.");
+    let door = Arc::new(door);
+    let leaving = door.clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            leaving.sign_out().await;
+            println!();
+            std::process::exit(130);
+        }
+    });
+    let done = answer_all(&door, &me, watch, &mut Terminal).await;
+    door.sign_out().await;
+    done
 }
 
 /// Passes messages between an agent that starts local programs and the gate.
 async fn connect(url: &str) -> Done {
     let key = std::env::var("KEPT_KEY").map_err(|_| "set KEPT_KEY to the agent's key")?;
-    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
+    let client = careful_client(url)?;
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     let out = Arc::new(tokio::sync::Mutex::new(tokio::io::stdout()));
     let mut running = tokio::task::JoinSet::new();

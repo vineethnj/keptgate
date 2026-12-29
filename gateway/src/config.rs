@@ -329,6 +329,13 @@ impl Config {
         (["127.0.0.1", "localhost", "[::1]"].map(|h| format!("{h}:{port}")).to_vec(), false)
     }
 
+    /// Where a person on this computer opens the staff screens.
+    pub fn staff_url(&self) -> String {
+        let (hosts, https) = self.staff_hosts();
+        let only_v6 = !https && self.gate.staff_listen.starts_with('[');
+        format!("{}://{}", if https { "https" } else { "http" }, hosts[if only_v6 { 2 } else { 0 }])
+    }
+
     pub fn limit(&self) -> Option<i64> {
         self.company.payment_limit?.checked_mul(10i64.checked_pow(self.company.decimals)?)
     }

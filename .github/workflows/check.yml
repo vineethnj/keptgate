@@ -34,12 +34,16 @@ jobs:
       - run: cargo build --locked
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.10"
-      - name: Test the Python SDK against the gate that was just built
-        working-directory: sdk/python
+          python-version: "3.13"
+      - name: Pack the gate that was just built for pip
         env:
-          KEPTGATE: ${{ github.workspace }}/target/debug/keptgate${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: python -X utf8 -m unittest discover -s tests
+          KEPTGATE_PROGRAM: ${{ github.workspace }}/target/debug/keptgate${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: python -m pip wheel --no-index --no-deps --wheel-dir dist ./sdk/python
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install it in an empty folder without Rust, and test it there
+        run: python -X utf8 tools/try-package.py dist
 
   style:
     runs-on: ubuntu-latest

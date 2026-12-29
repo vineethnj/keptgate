@@ -73,6 +73,12 @@ shows the real values and where each one came from, never the agent's own explan
 a fingerprint of the exact values, works once and expires after an hour. It can turn *wait* into
 *allow*. It cannot lift a block.
 
+`keptgate waiting` shows the same in a terminal. It signs in at the same door as a browser and has no
+rights of its own. A terminal obeys codes that are hidden in text, so those are shown by name, and every
+line of somebody else's text stands behind a bar. A yes there needs a number that is shown with the
+request, so a yes that was typed too early does not count for the next one. A request that is too long
+for a terminal can only be allowed on the screens.
+
 ## When something goes wrong
 
 Anything missing, unreadable, late or crashing ends in block. A few examples: the supplier file cannot
@@ -96,7 +102,7 @@ never written down, because they can hold data that the gate has not seen yet.
 | `core/` | The rules and the library that applies them |
 | `gateway/` | The gate: both doors, labels, storage, tool servers and the commands |
 | `app/` | The staff screens: plain HTML, CSS and JavaScript, built into the program |
-| `sdk/python/` | For tools that are Python functions |
+| `sdk/python/` | The pip package: the program, and the part for tools that are Python functions |
 | `attacks/` | Scripts that try to break each promise, and normal work that must go through |
 | `docs/` | The spec, its 30 worked examples, the settings and the limits |
 

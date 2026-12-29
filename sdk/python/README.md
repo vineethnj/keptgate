@@ -1,12 +1,28 @@
-# keptgate for Python
+# Kept
 
-Use this when an agent's tools are Python functions in your own program. If your tools are MCP
-servers, you do not need it: connect the agent to the gate instead.
+**A gate between AI agents and their tools. It stops a payment, a refund, a message or a deletion when a
+stranger chose where it goes.** Fixed rules decide, not an AI model.
+
+```sh
+keptgate demo       # a pretend company, at http://localhost:4701
+keptgate init       # writes kept.toml, where you describe your tools and limits
+keptgate serve      # runs the gate; agents connect to it with MCP
+keptgate waiting    # shows what waits for a person, and takes your yes or no
+```
+
+If the terminal does not find `keptgate`, use `python -m keptgate` instead. How to set it up, and what
+it cannot do, is in the [README](https://github.com/vineethnj/keptgate#readme) and in
+[LIMITS.md](https://github.com/vineethnj/keptgate/blob/main/docs/LIMITS.md). This is an early version,
+and no outside security firm has checked it.
+
+## For tools that are Python functions
+
+If your tools are MCP servers, you do not need this part: connect the agent to the gate instead.
 
 ```python
 from keptgate import Kept, Blocked, NeedsPerson, NotRecorded
 
-kept = Kept()                        # reads KEPT_URL and KEPT_KEY from the environment
+kept = Kept.start(agent="payments_agent")    # starts the gate with the kept.toml in this folder
 
 @kept.tool("bank.pay")               # the name of the tool in kept.toml
 def pay(account: str, amount: float) -> dict:
@@ -25,6 +41,11 @@ except NotRecorded as late:          # the function RAN, but the gate could not 
 The function runs only after the gate says yes, and only with the values the gate checked. If the
 gate cannot be reached, the function does not run.
 
+`Kept.start` runs the gate for as long as your program runs. It gives that agent a new key, so any
+earlier key of the same agent stops working. If the gate already runs, use `Kept()`. It reads the
+gate's address from `KEPT_URL` and the agent's key from `KEPT_KEY`.
+
 **This is weaker than the gateway.** The function and its bank key are inside the agent's program. Code
 in that program can call the bank without asking. Use it only where the agent cannot run code of its
-own, and prefer the gateway for anything that moves money.
+own, and prefer the gateway for anything that moves money. With `Kept.start` it is weaker still, because
+the gate then runs under the same user as the agent.

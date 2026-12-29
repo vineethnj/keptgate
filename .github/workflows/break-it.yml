@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ["core:", "rules:", "engine:", "address:", "values:", "store:", "agents:", "console:", "upstream:", "config:", "report:"]
+        part: ["core:", "rules:", "engine:", "address:", "values:", "store:", "agents:", "console:", "terminal:", "main:", "upstream:", "config:", "report:"]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

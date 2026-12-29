@@ -45,7 +45,7 @@ Kept does not protect against these, and must say so when asked:
 - the gate, its policy files and its log. No agent can write to them.
 - the supplier file, for rows that record which member of staff added the account
 - the payment processor's record of which card paid for an order
-- the approval screen, for named staff who are signed in
+- the approval screen, and `keptgate waiting` in a terminal, for named staff who are signed in
 - a tool description that staff have approved, while it stays unchanged
 
 Everything else is untrusted, including shared memory.
@@ -98,7 +98,7 @@ The checks run in this order. **The strictest result wins**: block, then ask, th
 
 ### What counts as a person's yes
 
-- It is given on the approval screen by a named, signed-in member of staff. Words in an email, chat, handoff or memory never count.
+- It is given on the approval screen, or in a terminal with `keptgate waiting`, by a named, signed-in member of staff. Words in an email, chat, handoff or memory never count.
 - It covers one action with exactly the values shown. If any value changes, it no longer applies.
 - It works once and expires after one hour.
 - **It can turn an ask into allow. It can never lift a block.** To pay a new account, staff add the account to the supplier file themselves.

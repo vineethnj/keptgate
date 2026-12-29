@@ -3,11 +3,10 @@
 //! It listens on its own port. Agents have keys, not passwords, so they cannot sign in here.
 
 use crate::company::{self, Company, MovableClock};
-use crate::engine::Engine;
+use crate::engine::{self, Engine};
 use crate::report::{self, Trial};
 use crate::scenario::{Played, Scenario, play_step};
 use crate::store;
-use crate::values;
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use axum::Router;
@@ -348,9 +347,7 @@ async fn journey(State(console): App, Path(id): Path<i64>) -> Response {
     let job = move |engine: &Engine| {
         engine.read_log(|db| {
             let mut line = store::log_line(db, id)?.ok_or("There is no such action.")?;
-            if let Some(args) = line.body.get_mut("args") {
-                values::numbers_to_text(args);
-            }
+            engine::for_a_screen(&mut line.body);
             Ok(json!({ "action": line, "after": store::log_about(db, id)? }))
         })
     };
