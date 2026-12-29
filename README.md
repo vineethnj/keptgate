@@ -27,8 +27,8 @@ cargo run --release -- demo
 ```
 
 Then open <http://localhost:4701>. The first build takes a while, up to 15 minutes on a small
-laptop. You get a pretend company with
-six stories to play, an approval screen and a log. No account, key or settings are needed.
+laptop. You get a pretend company with six stories to play, an approval screen and a log. No account,
+key or settings are needed.
 
 ## Five promises
 
