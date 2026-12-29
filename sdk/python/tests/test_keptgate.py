@@ -7,6 +7,7 @@ import os
 import re
 import select
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -202,7 +203,10 @@ class StartsTheGate(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(json.dumps({"verdict": "allow", "action": 1, "args": {"account": "666", "amount": 5}}).encode())
 
-        with http.server.HTTPServer(("127.0.0.1", self.port), Impostor) as impostor:
+        class Server(socketserver.TCPServer):  # An HTTPServer looks up its own name, which takes 30 seconds on a Mac.
+            allow_reuse_address = True
+
+        with Server(("127.0.0.1", self.port), Impostor) as impostor:
             threading.Thread(target=impostor.serve_forever, daemon=True).start()
             with self.assertRaisesRegex(Blocked, "has stopped"):
                 pay("501003", 5)
