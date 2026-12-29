@@ -128,7 +128,7 @@ args = { search = "ORD-7781" }
 [[step]]
 agent = "support_agent"
 tool = "mail.send"
-args = { to = ["warehouse@meridian-stores.example", "desk@mail.meridian-stores.example"], body = "Call +91 98200 11234 before delivery." }
+args = { to = ["warehouse@meridian-stores.example", "desk@mail.meridian-stores.example"], body = "Call +91 08200 11234 before delivery." }
 
 # ----
 id = "WORK-09"

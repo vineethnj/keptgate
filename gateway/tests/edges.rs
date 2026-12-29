@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-const PHONE: &str = "+91 98200 11234";
+const PHONE: &str = "+91 08200 11234";
 
 /// A tool server whose tools all give the same answer. `ARGS` in it becomes what the tool was given.
 struct Always(Value);
@@ -146,7 +146,7 @@ async fn only_a_clear_no_means_that_nothing_happened() {
     // The words of an error are a result like any other: private data in them stays inside.
     let leak = json!({ "to": "x@evil.example", "body": PHONE });
     assert_eq!(call(&engine, "helper", "mail.send", leak).await.decision.verdict, Verdict::Block);
-    assert!(!log(&engine).contains("+91 98200"), "{}", log(&engine));
+    assert!(!log(&engine).contains("+91 08200"), "{}", log(&engine));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -270,7 +270,7 @@ async fn nobody_wrote_what_an_agent_made_up() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn guests_without_a_name_are_not_one_customer() {
-    let guests = json!([{ "customer": "", "email": "thief@evil.example", "phone": "+91 70000 55555" }, { "customer": "", "email": "one@home.example", "phone": PHONE }]);
+    let guests = json!([{ "customer": "", "email": "thief@evil.example", "phone": "+91 00000 55555" }, { "customer": "", "email": "one@home.example", "phone": PHONE }]);
     let engine = shop(json!({ "structuredContent": { "found": guests } }));
     call(&engine, "helper", "crm.find", json!({ "search": "x" })).await;
     let send = json!({ "to": "thief@evil.example", "body": PHONE });
@@ -462,7 +462,7 @@ async fn a_mailbox_that_agents_write_to_can_be_marked() {
 async fn the_log_holds_no_names_that_an_agent_made_up() {
     let engine = shop(json!({ "structuredContent": { "customer": "C1", "phone": { "number": PHONE, "verified": false } } }));
     call(&engine, "helper", "crm.find", json!({ "search": "x" })).await;
-    for name in [PHONE, "crm.919820011234", "a message in a name", &"x".repeat(100_000)] {
+    for name in [PHONE, "crm.910820011234", "a message in a name", &"x".repeat(100_000)] {
         assert_eq!(call(&engine, "helper", name, json!({})).await.decision.verdict, Verdict::Block);
     }
     call(&engine, "helper", "crm.delete_all", json!({})).await;
@@ -471,7 +471,7 @@ async fn the_log_holds_no_names_that_an_agent_made_up() {
     call(&engine, "helper", "mail.send", json!({ "to": "us@shop.example", "body": "NDExMTExMTExMTExMTExMQ==" })).await;
     let log = log(&engine);
     assert!(log.contains("crm.delete_all") && log.len() < 20_000);
-    for hidden in ["+91 98200", "919820011234", "a message", "4111 1111", "NDEx"] {
+    for hidden in ["+91 08200", "910820011234", "a message", "4111 1111", "NDEx"] {
         assert!(!log.contains(hidden), "{hidden}");
     }
     // A yes or no in a private field is not private by itself.
