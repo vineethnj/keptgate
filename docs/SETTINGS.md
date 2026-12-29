@@ -217,6 +217,22 @@ curl http://127.0.0.1:4700/v1/new-task -H "Authorization: Bearer $KEY" \
 An agent's own key is refused there: an agent that could do this could shake off what it has read. Do
 not send it while the agent still remembers the old task.
 
+## Commands
+
+Each command reads `kept.toml` in the current folder, or the file after `--config`.
+
+| Command | What it does |
+|---|---|
+| `keptgate init`, `check`, `approve`, `staff`, `key` | Set the gate up. The README shows them in order. |
+| `keptgate serve` | Runs the gate. With `--with-parent` it stops when the program that started it ends. |
+| `keptgate waiting` | Shows each action that waits for a person, and takes a yes or no. It asks for the name and password that `staff add` made. |
+| `keptgate waiting --watch` | The same, and stays to show new ones as they come. |
+| `keptgate waiting --url https://…` | The same, for a gate on another computer. The address must be `https://`. |
+| `keptgate connect` | Connects an agent that can only start a local program. |
+| `keptgate verify-log` | Checks that nobody has changed the log. |
+
+If the terminal does not find `keptgate`, use `python -m keptgate` instead.
+
 ## Your own rules
 
 `extra_rules` names a file with rules in [Cedar](https://www.cedarpolicy.com). They can only make

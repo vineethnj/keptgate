@@ -1,9 +1,10 @@
 # A tag such as v0.1.0 builds the program for each system and puts it in a draft release.
-# A person reads the draft and publishes it.
+# A person reads the draft and publishes it. Started by hand, it only builds and tests.
 name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,12 +12,15 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
+        # On Linux the program carries everything it needs (musl), so it runs on old and new systems.
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, pip: manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, pip: manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, pip: macosx_11_0_arm64 }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, pip: macosx_10_12_x86_64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, pip: win_amd64, flags: -C target-feature=+crt-static }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     permissions:
@@ -31,17 +35,23 @@ jobs:
         with:
           persist-credentials: false
       - name: The tag and the version agree
+        if: github.ref_type == 'tag'
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
       # No cache here: a release is built from the source alone.
       - run: cargo test --workspace --locked
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
       - run: cargo build --release --locked --package keptgate --bin keptgate --target ${{ matrix.target }}
+        env:
+          RUSTFLAGS: ${{ matrix.flags }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - name: Pack
         run: |
-          name="keptgate-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          name="keptgate-$version-${{ matrix.target }}"
           mkdir -p "dist/$name"
           cp LICENSE README.md CHANGELOG.md "dist/$name/"
           python tools/notices.py > "dist/$name/THIRD-PARTY.txt"
@@ -51,7 +61,16 @@ jobs:
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$name.zip" "$name"; else tar -czf "$name.tar.gz" "$name"; fi
           rm -r "$name"
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      - name: Pack for pip
+        env:
+          KEPTGATE_PROGRAM: ${{ github.workspace }}/target/${{ matrix.target }}/release/keptgate${{ runner.os == 'Windows' && '.exe' || '' }}
+          KEPTGATE_PLATFORM: ${{ matrix.pip }}
+        run: python -m pip wheel --no-index --no-deps --wheel-dir dist ./sdk/python
+      - name: Install it in an empty folder without Rust, and test it there
+        run: python -X utf8 tools/try-package.py dist
+      # GitHub offers this for public repositories only.
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -60,6 +79,7 @@ jobs:
           path: dist/*
 
   draft:
+    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     permissions:

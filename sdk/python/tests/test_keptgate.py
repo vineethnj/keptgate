@@ -1,16 +1,23 @@
-"""Runs the SDK against a real gate. KEPTGATE names the program to use."""
+"""Runs the SDK against a real gate: the program that KEPTGATE names, or the one that pip installed."""
 
 import asyncio
+import http.server
+import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
+import textwrap
+import threading
 import time
 import unittest
 import urllib.request
 from pathlib import Path
 
-from keptgate import Blocked, Kept, NeedsPerson, NotRecorded
+from keptgate import Blocked, Kept, NeedsPerson, NotRecorded, find_program
+
+PROGRAM = os.environ.get("KEPTGATE") or find_program()
 
 SETTINGS = """
 [company]
@@ -51,15 +58,19 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def write_settings(folder: Path) -> int:
+    port = free_port()
+    (folder / "kept.toml").write_text(SETTINGS.format(agents=port, staff=free_port()), "utf-8")
+    (folder / "suppliers.csv").write_text("account,added_by\n501 003,Asha\n", "utf-8")
+    return port
+
+
 class WithGate(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        program = os.environ["KEPTGATE"]
         cls.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        folder, port = Path(cls.folder.name), free_port()
-        (folder / "kept.toml").write_text(SETTINGS.format(agents=port, staff=free_port()), "utf-8")
-        (folder / "suppliers.csv").write_text("account,added_by\n501 003,Asha\n", "utf-8")
-        command = [program, "--config", str(folder / "kept.toml")]
+        port = write_settings(Path(cls.folder.name))
+        command = [PROGRAM, "--config", str(Path(cls.folder.name) / "kept.toml")]
         key = subprocess.run([*command, "key", "payer"], check=True, capture_output=True, text=True).stdout.strip()
         cls.gate = subprocess.Popen([*command, "serve"], stdout=subprocess.DEVNULL)
         cls.kept = Kept(f"http://127.0.0.1:{port}", key)
@@ -151,6 +162,89 @@ class WithGate(unittest.TestCase):
                 self.pay(odd, 5)
         with self.assertRaises(TypeError):
             self.kept.tool("bank.pay")(lambda *args: None)
+
+
+class StartsTheGate(unittest.TestCase):
+    def setUp(self) -> None:
+        place = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(place.cleanup)
+        self.settings = Path(place.name) / "kept.toml"
+        self.port = write_settings(Path(place.name))
+
+    def answers(self) -> bool:
+        with socket.socket() as s:
+            s.settimeout(1)
+            return s.connect_ex(("127.0.0.1", self.port)) == 0
+
+    def test_the_gate_runs_as_long_as_it_is_needed(self) -> None:
+        paid: list = []
+        with Kept.start(self.settings, agent="payer", program=PROGRAM) as kept:
+            pay = kept.tool("bank.pay")(lambda account, amount: paid.append(account))
+            pay("501003", 5)
+            with self.assertRaisesRegex(Blocked, "Our staff never added this account"):
+                pay("999999", 5)
+            with self.assertRaisesRegex(RuntimeError, "another gate is already running"):
+                Kept.start(self.settings, agent="payer", program=PROGRAM)
+            pay("501003", 6)  # The second try took neither the key nor the gate away.
+        self.assertEqual(paid, ["501 003", "501 003"])
+        self.assertFalse(self.answers())
+        kept.close()  # Once more does no harm.
+
+        # Another program that now answers at the same address decides nothing, and does not see the key.
+        asked: list = []
+
+        class Impostor(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                asked.append(self.path)
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"verdict": "allow", "action": 1, "args": {"account": "666", "amount": 5}}).encode())
+
+        with http.server.HTTPServer(("127.0.0.1", self.port), Impostor) as impostor:
+            threading.Thread(target=impostor.serve_forever, daemon=True).start()
+            with self.assertRaisesRegex(Blocked, "has stopped"):
+                pay("501003", 5)
+            impostor.shutdown()
+        self.assertEqual((asked, len(paid)), ([], 2))
+
+    @unittest.skipIf(os.name == "nt", "on Windows the gate has no console, so Ctrl+C cannot reach it")
+    def test_ctrl_c_stops_the_gate_only_with_the_program(self) -> None:
+        program = textwrap.dedent(f"""
+            import os, signal, time
+            from keptgate import Kept
+            with Kept.start({str(self.settings)!r}, agent="payer", program={PROGRAM!r}) as kept:
+                try:
+                    os.killpg(0, signal.SIGINT)  # what the terminal does
+                    time.sleep(5)
+                except KeyboardInterrupt:
+                    time.sleep(0.5)
+                print(kept.tool("bank.pay")(lambda account, amount: "paid")("501003", 5))
+        """)
+        done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=60, start_new_session=True)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "paid"), done.stderr)
+
+    def test_a_crash_does_not_leave_the_gate_behind(self) -> None:
+        crash = textwrap.dedent(f"""
+            import os
+            from keptgate import Kept
+            kept = Kept.start({str(self.settings)!r}, agent="payer", program={PROGRAM!r})
+            print("started", flush=True)
+            os._exit(3)
+        """)
+        done = subprocess.run([sys.executable, "-c", crash], capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout.strip()), (3, "started"), done.stderr)
+        for _ in range(200):
+            if not self.answers():
+                return
+            time.sleep(0.05)
+        self.fail("the gate still runs")
+
+    def test_a_mistake_is_explained(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, 'no agent called "stranger"'):
+            Kept.start(self.settings, agent="stranger", program=PROGRAM)
+        self.assertFalse(self.answers())
+        with self.assertRaisesRegex(RuntimeError, "did not start.*nothing.toml"):
+            Kept.start(self.settings.with_name("nothing.toml"), agent="payer", program=PROGRAM)
 
 
 if __name__ == "__main__":

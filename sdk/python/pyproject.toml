@@ -1,15 +1,27 @@
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = []
+build-backend = "_build"
+backend-path = ["."]
 
 [project]
 name = "keptgate"
 version = "0.1.0"
-description = "Send your agent's own Python tools through a Kept gate"
+description = "A gate between AI agents and their tools. It stops an action when a stranger chose where the money or data goes."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
 dependencies = []
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Security",
+  "Typing :: Typed",
+]
 
 [project.urls]
 Repository = "https://github.com/vineethnj/keptgate"

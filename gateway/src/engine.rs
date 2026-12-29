@@ -94,6 +94,8 @@ pub struct Engine {
     broken: AtomicBool,
     /// What is wrong with the log, if it was changed from outside.
     log_problem: Option<String>,
+    /// Another program started the gate and runs under the same user, so it could change the gate's files.
+    pub inside_a_program: bool,
 }
 
 impl Engine {
@@ -133,6 +135,7 @@ impl Engine {
             clock,
             broken: AtomicBool::new(false),
             log_problem,
+            inside_a_program: false,
         })
     }
 
@@ -512,7 +515,7 @@ impl Engine {
             let name = if odd { "(a tool that is not in the settings)" } else { name };
             logged.tool = name.into();
             let mut body = json!({
-                "args": safe_args, "facts": logged, "decision": decision, "routes": routes,
+                "args": safe_args, "facts": logged, "decision": decision, "routes": routes, "roles": roles(tool),
                 "rules": self.rules.fingerprint(),
             });
             for (key, value) in [("approval", &used), ("refused_by", &refused_by), ("waiting", &waiting)] {
@@ -525,7 +528,9 @@ impl Engine {
 
             if decision.verdict == Verdict::Ask && waiting.is_none() && refused_by.is_none() {
                 let id = store::random_name(6)?;
-                let request = json!({ "args": run_args, "facts": facts, "findings": decision.findings, "routes": routes, "target": target });
+                let request = json!({
+                    "args": run_args, "facts": facts, "findings": decision.findings, "routes": routes, "roles": roles(tool), "target": target,
+                });
                 w.ask(&Approval {
                     id: id.clone(),
                     at: now,
@@ -970,7 +975,7 @@ impl Engine {
                 if let Some(request) = request.as_object_mut() {
                     request.remove("target");
                 }
-                values::numbers_to_text(&mut request["args"]);
+                for_a_screen(request);
             }
             Ok(all)
         })
@@ -1076,6 +1081,25 @@ fn route(w: &Work, value: &str, now: i64, most: usize) -> Result<Vec<Sighting>, 
 fn targets<'a>(tool: &'a Tool, args: &Value) -> Vec<(&'a str, String)> {
     let of = |path: &'a str| values::at(args, path).map(values::leaves).unwrap_or_default().into_iter().map(move |value| (path, value));
     tool.targets().flat_map(of).collect()
+}
+
+/// Which arguments the gate read as the account and the amount. A tool may call them anything.
+fn roles(tool: Option<&Tool>) -> Value {
+    json!({ "account": tool.and_then(|t| t.account.as_ref()), "amount": tool.and_then(|t| t.amount.as_ref()) })
+}
+
+/// Puts each target next to its own route, so that no screen has to work out which belongs to which.
+pub fn for_a_screen(action: &mut Value) {
+    values::numbers_to_text(&mut action["args"]);
+    let mut targets = vec![];
+    for (path, routes) in action["routes"].as_object().into_iter().flatten() {
+        let found = values::at(&action["args"], path).map(values::leaves).unwrap_or_default();
+        targets.extend(found.into_iter().enumerate().map(|(i, value)| json!({ "path": path, "value": value, "route": routes[i] })));
+    }
+    action["targets"] = json!(targets);
+    if let Some(action) = action.as_object_mut() {
+        action.remove("routes");
+    }
 }
 
 /// The name under which the gate adds up all refunds for one order.

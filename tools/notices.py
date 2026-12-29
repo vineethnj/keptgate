@@ -30,8 +30,44 @@ def allowed(expression: str) -> bool:
     return allowed(text[1:-1]) if text.startswith("(") else text in ALLOWED
 
 
+# The systems we make programs for. Libraries for others, such as Android, are not built in.
+SYSTEMS = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+APACHE = "Used under the Apache License 2.0. Its text is in the file LICENSE that comes with keptgate."
+# Built in too, but not as libraries that cargo knows.
+OTHERS = f"""
+{'=' * 80}
+The Rust standard library
+MIT OR Apache-2.0
+https://github.com/rust-lang/rust
+
+{APACHE}
+
+{'=' * 80}
+musl, in the programs for Linux
+MIT
+https://musl.libc.org
+
+Copyright (c) 2005-2020 Rich Felker, et al.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR
+THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
+
+
 def main() -> int:
-    data = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"], check=True, capture_output=True, encoding="utf-8").stdout)
+    command = ["cargo", "metadata", "--format-version", "1", "--locked", *(f"--filter-platform={system}" for system in SYSTEMS)]
+    data = json.loads(subprocess.run(command, check=True, capture_output=True, encoding="utf-8").stdout)
     packages = {p["id"]: p for p in data["packages"]}
     links = {n["id"]: [d["pkg"] for d in n["deps"] if any(k["kind"] is None for k in d["dep_kinds"])] for n in data["resolve"]["nodes"]}
     todo, seen = [i for i, p in packages.items() if p["name"] == "keptgate"], set()
@@ -45,9 +81,14 @@ def main() -> int:
         if not allowed(p["license"] or ""):
             refused.append(f"{p['name']} {p['version']}: {p['license']}")
         print(f"\n{'=' * 80}\n{p['name']} {p['version']}\n{p['license']}\n{p['repository'] or ''}")
-        for file in sorted(Path(p["manifest_path"]).parent.iterdir()):
-            if file.is_file() and file.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE")):
-                print(f"\n--- {file.name}\n\n{file.read_text('utf-8', errors='replace').strip()}")
+        texts = [f for f in sorted(Path(p["manifest_path"]).parent.iterdir()) if f.is_file() and f.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE"))]
+        for file in texts:
+            print(f"\n--- {file.name}\n\n{file.read_text('utf-8', errors='replace').strip()}")
+        if not texts and "Apache-2.0" in (p["license"] or "").replace("/", " OR ").split(" OR "):
+            print(f"\n{APACHE}")
+        elif not texts:
+            refused.append(f"{p['name']} {p['version']} comes without its licence text")
+    print(OTHERS)
     for one in refused:
         print(f"Check this licence: {one}", file=sys.stderr)
     return 1 if refused else 0

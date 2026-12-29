@@ -10,5 +10,6 @@ pub mod mcp;
 pub mod report;
 pub mod scenario;
 pub mod store;
+pub mod terminal;
 pub mod upstream;
 pub mod values;

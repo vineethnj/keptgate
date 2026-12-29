@@ -16,7 +16,9 @@ confirmed, in `[coverage]`, that there is no other way. Kept cannot check this f
 
 The Python SDK is weaker than the gateway: the tool and its keys sit in the agent's own program, which
 could use them without asking, and which reports the result itself. A promise that rests on such a tool
-shows **Not covered**.
+shows **Not covered**. The same goes for a gate that the agent's program started itself, with
+`Kept.start`: it runs under the same user, who can change its files, so every promise shows
+**Not covered**.
 
 ## Known gaps
 
@@ -27,7 +29,7 @@ shows **Not covered**.
 | Staff mention a stranger's account, for example to warn about it. | An agent can then ask to add it as a supplier. It waits for a yes, and the screen shows where the account came from. |
 | A refund goes to the right card, but outside the gate the order was refunded already. | The gate adds up only the refunds it has seen, and only if you set `total`. |
 | A staff account is stolen, or a colleague is dishonest. | Use your own sign-in proxy in front of the staff screens, and read the log. |
-| Someone controls the computer the gate runs on. | Run the gate on a machine that no agent can reach. |
+| Someone controls the computer the gate runs on, or an agent has a shell there. It can then make itself a sign-in with `keptgate staff add`, or read along while a person types. | Run the gate on a machine that no agent can reach. |
 | Customer data is put into the reference text of a payment, or into a search on an outside system that you described as `read`. | Describe any tool that sends text to outsiders as `send_out`. |
 | Reworded data goes to a company mailbox first, and a later task reads it there. | Nothing in that text shows that it came from a customer. Set `may_hold_customer_data` on every tool that returns what agents wrote. |
 | Data is reworded, translated or encrypted by the agent. | The search cannot find it, so Kept asks a person whenever a task that read customer data sends anything to a stranger. A message to an approved processor passes if it holds at least one value that processor may have and none that it may not, so reworded data can go along with it. |

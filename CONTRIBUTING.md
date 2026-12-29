@@ -10,7 +10,7 @@ issue about the spec first. Agents and tools may propose changes to it, but a pe
 
 ## Set up
 
-You need [Rust](https://rustup.rs) 1.90 or newer, and Python 3.10 or newer for the SDK.
+You need [Rust](https://rustup.rs) 1.90 or newer, and Python 3.11 or newer.
 
 ```sh
 cargo test                    # the rules, the gate and every attack
@@ -18,13 +18,16 @@ cargo run -- demo             # the screens, with a pretend company
 python tools/break-it.py      # breaks the gate on purpose and checks that a test notices
 ```
 
-To test the SDK, point it at a gate you built:
+To test the Python part, point it at a gate you built:
 
 ```sh
 cargo build
 cd sdk/python
 KEPTGATE=../../target/debug/keptgate python -m unittest discover tests
 ```
+
+`python tools/try-package.py` builds the pip package and tries it in an empty folder, without Rust and
+without this repository. It needs Python 3.11 or newer, because `sdk/python/_build.py` does the packing.
 
 ## What a good change looks like
 

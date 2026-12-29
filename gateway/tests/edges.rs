@@ -225,6 +225,14 @@ async fn the_promises_say_what_is_wrong() {
     let p3 = status(&engine, Promise::P3);
     assert!(p3.status == Status::NotCovered && p3.why[0].contains("inside the agent's own program"), "{p3:?}");
 
+    // A gate that an agent's program started is not out of that program's reach.
+    let mut engine = company::open(&company, company::SETTINGS, &MovableClock::default(), None).unwrap();
+    engine.inside_a_program = true;
+    for promise in Promise::ALL {
+        let found = status(&engine, promise);
+        assert!(found.status == Status::NotCovered && found.why[0].starts_with("Another program started this gate"), "{found:?}");
+    }
+
     // A change to the log shows at once, not only after a restart.
     let file = std::env::temp_dir().join(format!("keptgate-test-{}.db", store::random_name(9).unwrap()));
     let engine = company::open(&company, company::SETTINGS, &MovableClock::default(), Some(&file)).unwrap();

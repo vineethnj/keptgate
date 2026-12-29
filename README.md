@@ -18,17 +18,20 @@ into it. The answer comes from fixed rules and facts that the gate looks up itse
 
 ## See it yourself
 
-You need [Rust](https://rustup.rs) 1.90 or newer. Then:
+You need Python 3.11 and [Rust](https://rustup.rs) 1.90, or newer. Then:
 
 ```sh
 git clone https://github.com/vineethnj/keptgate
-cd keptgate
-cargo run --release -- demo
+pip install ./keptgate/sdk/python
+keptgate demo
 ```
 
 Then open <http://localhost:4701>. The first build takes a while, up to 15 minutes on a small
 laptop. You get a pretend company with six stories to play, an approval screen and a log. No account,
-key or settings are needed.
+key or settings are needed. If pip says that your system manages its Python, use `pipx install` instead.
+
+**Without Rust:** Kept is not on PyPI yet. Once it is, `pip install keptgate` will bring the finished
+program for Windows, macOS and Linux. Until then, a package of that name is not ours.
 
 ## Five promises
 
@@ -90,13 +93,18 @@ Kept speaks [MCP](https://modelcontextprotocol.io), so most agents and tool serv
 You move the tool servers behind the gate, and point the agents at the gate.
 
 ```sh
-cargo install --path gateway      # installs the program `keptgate`
 keptgate init                     # writes kept.toml: describe your tools, agents and limits in it
 keptgate check                    # says what is wrong, and what is not covered yet
 keptgate approve --by "Asha Rao"  # shows what each tool says about itself; staff approve it
 keptgate staff add "Asha Rao"     # makes a sign-in for each person who may say yes
 keptgate key payments_agent       # makes a key for each agent, shown once
 keptgate serve
+```
+
+A payment above your limit now waits for a person. Answer on the screens, or in a terminal:
+
+```sh
+keptgate waiting                  # shows what waits, and takes your yes or no
 ```
 
 Then give each agent this MCP server, with its own key:

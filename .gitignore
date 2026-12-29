@@ -4,6 +4,7 @@ __pycache__/
 /dist/
 /sdk/python/dist/
 /THIRD-PARTY.txt
+/dist/
 
 # A gate's own files. They hold keys, fingerprints and a company's settings.
 kept.toml

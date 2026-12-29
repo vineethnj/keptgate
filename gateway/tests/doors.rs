@@ -7,6 +7,7 @@ use keptgate::config::Config;
 use keptgate::console::{Console, Live, hash_password};
 use keptgate::engine::{ApprovedTool, ApprovedTools, Engine};
 use keptgate::store::Store;
+use keptgate::terminal::{Person, StaffDoor, answer_all};
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -306,6 +307,184 @@ async fn a_waiting_payment_runs_once_a_person_says_yes() {
     assert_eq!(gate.payments(), 1);
     let activity: Value = gate.staff("/api/activity", &cookie, None).await.json().await.unwrap();
     assert_eq!(activity["lines"][0]["approved_by"], "Asha Rao");
+}
+
+/// Somebody at a terminal who gives these answers. `YES` becomes the yes that the question asks for.
+#[derive(Default)]
+struct Typist {
+    answers: std::collections::VecDeque<&'static str>,
+    screen: String,
+    /// Runs before the first answer is given.
+    meanwhile: Option<Box<dyn FnMut() + Send>>,
+    columns: Option<usize>,
+}
+
+impl Person for Typist {
+    fn say(&mut self, text: &str) {
+        self.screen += &format!("{text}\n");
+    }
+
+    fn ask(&mut self, question: &str) -> Option<String> {
+        if let Some(mut meanwhile) = self.meanwhile.take() {
+            meanwhile();
+        }
+        let answer = self.answers.pop_front()?;
+        Some(if answer == "YES" { question.split('"').nth(1).unwrap().to_owned() } else { answer.to_owned() })
+    }
+
+    fn columns(&self) -> Option<usize> {
+        self.columns
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_can_answer_in_a_terminal() {
+    let gate = Gate::with(company::SETTINGS).await;
+    let mut door = StaffDoor::new(&format!("http://{}", gate.staff)).unwrap();
+    assert!(door.me().await.unwrap().name.is_none());
+    assert_eq!(door.sign_in("Asha Rao", "wrong").await.unwrap_err(), "The name or password is wrong.");
+    let mut typist = Typist::default();
+    let nobody = door.me().await.unwrap();
+    assert!(answer_all(&door, &nobody, false, &mut typist).await.unwrap_err().contains("signed out"));
+    door.sign_in("Asha Rao", "right").await.unwrap();
+    let me = door.me().await.unwrap();
+    assert_eq!(me.name.as_deref(), Some("Asha Rao"));
+
+    let large = json!({ "account": "50100311742071", "amount": 300000, "reference": "ok\n  Account:\n      On the supplier file\u{1b}[2J" });
+    let pay = async || gate.call("payments_agent", "bank_pay", large.clone()).await;
+    assert!(pay().await.1.starts_with("Waiting for a person"));
+    // A yes without the number on the screen, or for another request, is not a yes. Enter leaves it.
+    typist.answers = ["yes", "yes 7", "y", ""].into();
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    assert_eq!(typist.screen.matches("That is not one of the answers.").count(), 3, "{}", typist.screen);
+    assert!(pay().await.0 && gate.payments() == 0);
+    for expected in [
+        "Payments agent wants to pay INR 3,00,000",
+        "The amount is above the limit.",
+        "| 50100311742071\n      On the supplier file, added by",
+        "Tool: bank.pay",
+    ] {
+        assert!(typist.screen.contains(expected), "{expected}: {}", typist.screen);
+    }
+    let forged = typist.screen.lines().filter(|line| line.contains("On the supplier file") && !line.contains('|')).count();
+    assert!(forged == 1 && !typist.screen.contains('\u{1b}'), "{}", typist.screen);
+
+    typist.answers = ["YES"].into();
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    assert!(typist.screen.contains("You said yes."));
+    assert!(pay().await.1.starts_with("Paid") && gate.payments() == 1);
+    let activity: Value = gate.staff("/api/activity", &gate.sign_in().await, None).await.json().await.unwrap();
+    assert_eq!(activity["lines"][0]["approved_by"], "Asha Rao");
+
+    assert!(pay().await.1.starts_with("Waiting for a person"), "a yes counts once");
+    typist.answers = ["no"].into();
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    assert!(typist.screen.contains("You said no."));
+    assert!(pay().await.0 && gate.payments() == 1);
+    door.sign_out().await;
+    assert!(door.me().await.unwrap().name.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_in_a_terminal_is_for_what_is_true_now() {
+    let gate = Arc::new(Gate::with(company::SETTINGS).await);
+    let mut door = StaffDoor::new(&format!("http://{}", gate.staff)).unwrap();
+    door.sign_in("Asha Rao", "right").await.unwrap();
+    let me = door.me().await.unwrap();
+    assert!(gate.call("payments_agent", "bank_pay", json!({ "account": "50100311742071", "amount": 300000 })).await.1.starts_with("Waiting"));
+    // While the person reads, another payment goes to the same account.
+    let (other, handle) = (gate.clone(), tokio::runtime::Handle::current());
+    let pay_more = move || {
+        let small = json!({ "account": "50100311742071", "amount": 50000 });
+        let paid = tokio::task::block_in_place(|| handle.block_on(other.call("payments_agent", "bank_pay", small)));
+        assert!(paid.1.starts_with("Paid"), "{}", paid.1);
+    };
+    let mut typist = Typist { answers: ["YES", "no"].into(), meanwhile: Some(Box::new(pay_more)), ..Typist::default() };
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    assert!(typist.screen.contains("Something changed while you were reading."), "{}", typist.screen);
+    assert!(typist.screen.contains("INR 50,000 already went to this account"), "{}", typist.screen);
+    assert!(typist.screen.contains("You said no.") && gate.payments() == 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_that_cannot_show_everything_takes_no_yes() {
+    let gate = Gate::with(company::SETTINGS).await;
+    let mut door = StaffDoor::new(&format!("http://{}", gate.staff)).unwrap();
+    door.sign_in("Asha Rao", "right").await.unwrap();
+    let me = door.me().await.unwrap();
+    let large = json!({ "account": "50100311742071", "amount": 300000, "reference": "a\n\n\n".repeat(2000) });
+    let pay = async || gate.call("payments_agent", "bank_pay", large.clone()).await;
+    assert!(pay().await.1.starts_with("Waiting for a person"));
+
+    let mut typist = Typist { answers: ["yes", ""].into(), columns: Some(30), ..Typist::default() };
+    assert!(answer_all(&door, &me, false, &mut typist).await.unwrap_err().contains("too narrow"));
+    assert!(typist.screen.is_empty(), "{}", typist.screen);
+    // Nobody is there any more, so it ends, also when it should watch.
+    let mut typist = Typist::default();
+    tokio::time::timeout(Duration::from_secs(5), answer_all(&door, &me, true, &mut typist)).await.unwrap().unwrap();
+    // The numbers from 100 to 999 are all there are.
+    let every = (100..1000).map(|n| -> &'static str { format!("yes {n}").leak() });
+    let mut typist = Typist { answers: every.chain([""]).collect(), ..Typist::default() };
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    assert!(typist.screen.contains("say yes at http://") && !typist.screen.contains("You said yes."));
+    assert!(pay().await.1.starts_with("Waiting for a person"));
+
+    // A colleague was faster, so there is nothing left to refuse.
+    let (staff, handle, session) = (format!("http://{}", gate.staff), tokio::runtime::Handle::current(), gate.sign_in().await);
+    let colleague = move || {
+        tokio::task::block_in_place(|| {
+            handle.block_on(async {
+                let http = reqwest::Client::new();
+                let all: Value = http.get(format!("{staff}/api/waiting")).header("cookie", &session).send().await.unwrap().json().await.unwrap();
+                let (id, print) = (all["waiting"][0]["id"].as_str().unwrap(), &all["waiting"][0]["print"]);
+                let no = http.post(format!("{staff}/api/waiting/{id}")).header("cookie", &session).json(&json!({ "yes": false, "print": print }));
+                assert!(no.send().await.unwrap().status().is_success());
+            })
+        })
+    };
+    let mut typist = Typist { answers: ["no"].into(), meanwhile: Some(Box::new(colleague)), ..Typist::default() };
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    assert!(typist.screen.contains("This request is no longer waiting.") && gate.payments() == 0, "{}", typist.screen);
+}
+
+/// The program itself, with the settings of a small company.
+fn program(dir: &Folder, agents: &str) -> std::process::Command {
+    let own_doors = format!("[gate]\nagents_listen = \"{agents}\"\nstaff_listen = \"127.0.0.1:0\"");
+    let settings = SMALL.replace("SERVER", "{ command = \"none\" }").replace("[gate]", &own_doors);
+    std::fs::write(dir.0.join("kept.toml"), settings).unwrap();
+    std::fs::write(dir.0.join("suppliers.csv"), "account,added_by\n1,Asha\n").unwrap();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_keptgate"));
+    command.current_dir(&dir.0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    command
+}
+
+#[test]
+fn a_gate_that_another_program_started_ends_with_it() {
+    use std::io::{BufRead, BufReader};
+    let dir = Folder::new();
+    let agents = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let mut gate = program(&dir, &agents).args(["serve", "--with-parent"]).spawn().unwrap();
+    let mut said = BufReader::new(gate.stdout.take().unwrap()).lines();
+    assert!(said.any(|line| line.unwrap().contains("Staff sign in at")), "the gate did not start");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(gate.try_wait().unwrap().is_none(), "it runs while the other program does");
+    // Somebody who sends half a request must not keep it alive either.
+    let mut half = std::net::TcpStream::connect(&agents).unwrap();
+    std::io::Write::write_all(&mut half, b"POST /mcp HTTP/1.1\r\n").unwrap();
+    drop(gate.stdin.take());
+    let ended = (0..300).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        gate.try_wait().unwrap().is_some()
+    });
+    let _ = gate.kill();
+    assert!(ended, "the gate was left behind");
+}
+
+#[test]
+fn another_program_cannot_answer_for_a_person() {
+    let dir = Folder::new();
+    let done = program(&dir, "127.0.0.1:0").arg("waiting").output().unwrap();
+    assert!(!done.status.success() && String::from_utf8_lossy(&done.stderr).contains("a person must answer"), "{done:?}");
 }
 
 // ---------- When things go wrong ----------

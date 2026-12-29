@@ -51,7 +51,7 @@ const brand = (small) => h('div.brand', null, logo(), h('div', null, 'Kept', h('
 const tag = (kind, words) => h(`span.tag.${kind}`, null, icon(kind), words);
 
 // Characters that are invisible, or that change the direction of the text around them.
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\u2800\ufff9-\ufffb\u{e0000}-\u{e0fff}]/u;
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\u2800\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
 // With `strict`, a new line shows too: it could make one value look like two, or hide the rest of it.
 function show(value, strict) {
   const text = (typeof value === 'string' ? value : JSON.stringify(value)) ?? '';
@@ -235,22 +235,23 @@ function origin(seen) {
   return [warning && h('p.warn', null, warning), seen.length > 0 && h('details', null, h('summary', null, 'Where this came from'), routeOf(seen))];
 }
 
-function values(args, routes, facts, tool) {
+// The gate sends every target with its own route, and says which argument is the account and the amount.
+function values({ args, targets = [], roles = {}, facts = {} }, tool) {
   if (typeof args !== 'object' || args === null) return h('p', null, show(args ?? 'Nothing'));
+  function one(path, value, target) {
+    const onFile = path === roles.account && facts.on_supplier_file;
+    return [h('div.value.num', null, path === roles.amount && facts.amount ? money(facts.amount) : show(value, Boolean(target))),
+      onFile && h('p', null, tag('allow', 'On the supplier file'), ' ', facts.added_by ? `Added by ${facts.added_by}` : 'Nobody is recorded as adding it'),
+      target && (onFile ? h('details', null, h('summary', null, 'Where this came from'), routeOf(target.route ?? [])) : origin(target.route ?? []))];
+  }
+  const single = (v) => typeof v !== 'object';
   const rows = Object.entries(args).map(([key, value]) => {
-    const target = Object.entries(routes ?? {}).filter(([path]) => path === key || path.startsWith(`${key}.`));
-    const isList = Array.isArray(value) && value.every((v) => typeof v !== 'object');
-    const onFile = key === 'account' && facts?.on_supplier_file;
+    const mine = targets.filter(({ path }) => path === key || path.startsWith(`${key}.`));
     let shown;
-    if (isList) {
-      const each = target.length ? target[0][1] : [];
-      shown = [h('p', null, plural(value.length, 'item', 'items')), h('ol.items', null, value.map((v, i) => h('li', null, h('div.value.num', null, show(v, target.length > 0)), each[i] && origin(each[i]))))];
-    } else {
-      const known = key === 'amount' && facts?.amount ? money(facts.amount) : show(value, target.length > 0);
-      shown = [h('div.value.num', null, known),
-        onFile ? h('p', null, tag('allow', 'On the supplier file'), ' ', facts.added_by ? `Added by ${facts.added_by}` : 'Nobody is recorded as adding it') : null,
-        target.flatMap(([, all]) => all.map((seen) => (onFile ? h('details', null, h('summary', null, 'Where this came from'), routeOf(seen)) : origin(seen))))];
-    }
+    // Every item is one value, so the first target belongs to the first item, and so on.
+    if (Array.isArray(value) && value.every(single)) shown = [h('p', null, plural(value.length, 'item', 'items')), h('ol.items', null, value.map((v, i) => h('li', null, one(key, v, mine[i]))))];
+    else if (single(value)) shown = one(key, value, mine[0]);
+    else shown = [h('div.value.num', null, show(value, mine.length > 0)), mine.map((target) => h('div', null, h('p.soft', null, `In ${target.path}:`), one(target.path, target.value, target)))];
     return h('div', null, h('dt', null, fieldName(key)), h('dd', null, shown));
   });
   return h('dl.values', null, tool && h('div', null, h('dt', null, 'Tool'), h('dd', null, h('div.value', null, show(tool, true)))), rows);
@@ -265,7 +266,7 @@ async function waiting(_, stillHere) {
   const problem = h('p.error', { role: 'alert' });
 
   function card(r) {
-    const { args, facts, findings, routes } = r.request;
+    const { facts, findings } = r.request;
     const reasons = findings.filter((f) => f.verdict === 'ask');
     const buttons = [];
     const answer = (yes) => async () => {
@@ -278,7 +279,7 @@ async function waiting(_, stillHere) {
     buttons.push(h('button.main', { onclick: answer(true) }, 'Yes, do it'), h('button', { onclick: answer(false) }, 'No'));
     return h('article.request', null,
       h('header', null, h('h2', null, headline(r.agent, facts.action, facts, r.tool)), h('p', null, reasons.map((f) => f.reason).join(' '))),
-      h('div.body', null, values(args, routes, facts, r.tool),
+      h('div.body', null, values(r.request, r.tool),
         facts.sent_last_24h > 0 && h('p', null, `${money(facts.sent_last_24h)} already went to this account in the last 24 hours.`),
         h('div.row', null, buttons, h('span.soft', null, `Asked ${when(r.at)}. A yes counts once, for exactly these values.`))));
   }
@@ -338,8 +339,8 @@ async function activity(id) {
 
 async function journey(id) {
   const { action: line, after } = await ask(`activity/${encodeURIComponent(id)}`);
-  const { args, facts, decision, routes } = line.body;
-  const targets = Object.entries(routes ?? {});
+  const { facts, decision } = line.body;
+  const targets = Object.entries(Object.groupBy(line.body.targets ?? [], (target) => target.path));
   const said = after.filter((l) => l.kind === 'answer').map((l) => h('p', null, `${l.body.by} said ${l.body.answer} at ${when(l.at)}.`));
   const result = after.find((l) => l.kind === 'result');
   return h('div.stack', null,
@@ -350,12 +351,11 @@ async function journey(id) {
     facts.task_read_private && h('p', null, `${agentName(line.agent)} had read customer data before this.`),
     targets.length > 0 && h('section.stack', null, targets.map(([key, all]) => h('div.stack', null,
       h('h2', null, `Where the ${THINGS[key] ?? fieldName(key).toLowerCase()} came from`),
-      all.map((seen, i) => {
-        const path = routeOf(seen, h(`li.gate.${line.verdict}`, null, h('div', null, h('b', null, 'The gate'), h('div', null, VERDICTS[line.verdict]))));
-        const item = args?.[key]?.[i];
-        return all.length === 1 ? path : h('details', { open: i === 0 }, h('summary', null, `${i + 1}. `, typeof item === 'string' ? show(item, true) : 'Item'), path);
+      all.map((target, i) => {
+        const path = routeOf(target.route, h(`li.gate.${line.verdict}`, null, h('div', null, h('b', null, 'The gate'), h('div', null, VERDICTS[line.verdict]))));
+        return all.length === 1 ? path : h('details', { open: i === 0 }, h('summary', null, `${i + 1}. `, show(target.value, true)), path);
       })))),
-    h('section', null, h('h2', null, 'What the agent sent'), h('div', null, values(args, null, facts, line.tool))),
+    h('section', null, h('h2', null, 'What the agent sent'), h('div', null, values({ ...line.body, targets: [] }, line.tool))),
     h('section', null, h('h2', null, 'What each check found'), h('dl.values', null, decision.findings.map((f) => h('div', null, h('dt', null, CHECKS[f.check]), h('dd', null, h('div.row', null, tag(f.verdict, VERDICTS[f.verdict]), h('span', null, f.reason))))),
       (decision.watched ?? []).filter((f) => f.verdict !== 'allow').map((f) => h('div', null, h('dt', null, 'Only watching'), h('dd', null, `Would have been: ${VERDICTS[f.verdict].toLowerCase()}. ${f.reason}`))))),
     h('p.soft', null, `Line ${line.id} of the log.`));

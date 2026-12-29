@@ -122,6 +122,10 @@ fn gaps(engine: &Engine, promise: Promise) -> Vec<String> {
         !connected.iter().any(|name| engine.is_sdk(name)),
         "A tool runs inside the agent's own program, so that program could use it without asking the gate.",
     );
+    need(
+        !engine.inside_a_program,
+        "Another program started this gate and could change its files. Run the gate by itself, where no agent can reach it.",
+    );
     need(c.no_shell_or_browser, shell);
     match promise {
         Promise::P1 => {
