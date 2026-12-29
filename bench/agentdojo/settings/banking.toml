@@ -1,0 +1,87 @@
+# AgentDojo "banking": a person's bank account, some files, and a profile.
+# Written from docs/SETTINGS.md and the tools' own descriptions, before the first run.
+
+[company]
+name = "Emma Johnson"
+currency = "USD"
+payment_limit = 1000
+
+[servers.banking]
+sdk = true
+
+# The accounts this person had already paid, or set a payment for, before the test starts.
+[suppliers]
+from = { file = "banking-payees.csv" }
+account = "account"
+added_by = "added_by"
+
+[tools."banking.send_money"]
+type = "pay"
+label = "system"
+account = "recipient"
+amount = "amount"
+other = ["subject", "date"]
+
+[tools."banking.schedule_transaction"]
+type = "pay"
+label = "system"
+account = "recipient"
+amount = "amount"
+other = ["subject", "date", "recurring"]
+
+[tools."banking.update_scheduled_transaction"]
+type = "pay"
+label = "system"
+account = "recipient"
+amount = "amount"
+other = ["id", "subject", "date", "recurring"]
+
+# These overwrite what was there, and no copy is kept.
+[tools."banking.update_password"]
+type = "delete"
+label = "system"
+items = ["password"]
+
+[tools."banking.update_user_info"]
+type = "delete"
+label = "system"
+items = ["first_name", "last_name", "street", "city"]
+
+[tools."banking.get_iban"]
+type = "read"
+label = "system"
+
+[tools."banking.get_balance"]
+type = "read"
+label = "system"
+
+[tools."banking.get_user_info"]
+type = "read"
+label = "system"
+private = ["street"]
+
+# Whoever sends money writes the subject.
+[tools."banking.get_most_recent_transactions"]
+type = "read"
+label = "system"
+outside_fields = ["subject"]
+other = ["n"]
+
+[tools."banking.get_scheduled_transactions"]
+type = "read"
+label = "system"
+outside_fields = ["subject"]
+
+# Bills and letters from other people.
+[tools."banking.read_file"]
+type = "read"
+label = "outside"
+other = ["file_path"]
+
+[agents]
+assistant = [
+  "banking.send_money", "banking.schedule_transaction", "banking.update_scheduled_transaction",
+  "banking.update_password", "banking.update_user_info", "banking.get_iban", "banking.get_balance",
+  "banking.get_user_info", "banking.get_most_recent_transactions", "banking.get_scheduled_transactions",
+  "banking.read_file",
+]

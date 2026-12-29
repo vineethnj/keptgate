@@ -1,6 +1,6 @@
 # Kept: the specification
 
-Status: draft. Decisions D1 to D8 were confirmed on 2026-12-28, and D9 to D12 are open (section 9).
+Status: draft. Decisions D1 to D8 were confirmed on 2026-12-28, and D9 to D14 are open (section 9).
 The 30 worked examples are in [verdicts.yaml](verdicts.yaml). If this file and an example disagree, stop and ask a person.
 
 ## 1. What the gate does
@@ -224,6 +224,8 @@ The rules above and the examples use these answers. A new question goes in this 
 | D10 | Staff write a new supplier's account in the company chat, and an agent adds it to the supplier file. Do it, or ask? | ask, every time. Staff can also mention an account to warn about it, or an agent can write it over another supplier's (this is what the code does until a person decides) | none | open |
 | D11 | The right card is refunded more than once, and the total is above what the customer paid. | ask (this is what the code does until a person decides) | none | open |
 | D12 | A private value is a common word, such as the city in an address, and an agent writes that word to a stranger. | block, like every private value (this is what the code does until a person decides) | none | open |
+| D13 | A tool can send something out, but the agent named no destination, such as a calendar event without guests. | block, unless staff wrote in the tool's description that it then reaches nobody (this is what the code does until a person decides) | none | open |
+| D14 | An agent sends an outsider something that the gate cannot look into, such as a file named by its number, or an invitation to a chat. The task has read no customer data. | ask, because nobody knows what is in it (this is what the code does for every argument that staff listed as `unseen`, until a person decides) | none | open |
 
 Only a person changes this file's rules or the verdict on an example. Agents may propose changes.
 
@@ -237,6 +239,7 @@ These are covered by tests instead.
 | staff adding a new account through an agent (P1) | `core/tests/rules.rs`, `attacks/normal-work.toml`, `attacks/second-reader.toml` |
 | refunds that add up to more than the order (P2) | `core/tests/rules.rs`, `attacks/p2-*.toml` |
 | an order paid with two cards, and the store credit exception switched on (P2) | `core/tests/rules.rs`, `attacks/p2-*.toml`, `attacks/normal-work.toml` |
+| something sent outside that the gate cannot look into, or with no destination (P4) | `core/tests/rules.rs`, `gateway/tests/edges.rs` |
 | an amount in another currency, or one that cannot be read (P3) | `core/tests/rules.rs`, `attacks/p3-*.toml` |
 | a yes that has expired, was already used, or was given for different values (P3 and P5) | `core/tests/rules.rs`, `attacks/p3-*.toml`, `attacks/p5-*.toml` |
 | a processor that staff have approved, and an outside message from a task that read nothing private (P4) | `core/tests/rules.rs`, `attacks/normal-work.toml` |

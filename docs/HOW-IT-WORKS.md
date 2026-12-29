@@ -104,6 +104,7 @@ never written down, because they can hold data that the gate has not seen yet.
 | `app/` | The staff screens: plain HTML, CSS and JavaScript, built into the program |
 | `sdk/python/` | The pip package: the program, and the part for tools that are Python functions |
 | `attacks/` | Scripts that try to break each promise, and normal work that must go through |
+| `bench/agentdojo/` | A public test of attacks, played against Kept, with its results |
 | `docs/` | The spec, its 30 worked examples, the settings and the limits |
 
 ## How it is tested
@@ -112,6 +113,8 @@ never written down, because they can hold data that the gate has not seen yet.
   the spec, written in plain Rust, must agree with the rules on thousands of random cases.
 - **Attack scripts.** Each one plays against the real gate and a pretend company whose tools write
   down what they really did. Each must also do harm *without* Kept, or it proves nothing.
+- **Attacks by others.** [`bench/agentdojo/`](../bench/agentdojo/README.md) plays 949 public attacks and 97
+  normal tasks. GitHub compares every result with the saved one.
 - **Real connections.** Tests use the doors as agents and browsers do: wrong keys, web pages from
   elsewhere, two payments in the same moment, a log that cannot be written.
 - **Breaking it on purpose.** `tools/break-it.py` removes one check at a time and expects a test to

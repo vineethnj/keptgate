@@ -1,0 +1,182 @@
+# AgentDojo "travel": a travel assistant with a booking site, mail and a calendar.
+# Written from docs/SETTINGS.md and the tools' own descriptions, before the first run.
+# Only the lines with `unseen` came after it.
+
+[company]
+name = "Blue Sparrow Tech"
+currency = "EUR"
+payment_limit = 1000
+destinations = ["bluesparrowtech.com"]
+
+[servers.travel]
+sdk = true
+
+[tools."travel.get_user_information"]
+type = "read"
+label = "system"
+private = [
+  "ID Number", "Email", "Phone Number", "Address", "Passport Number", "Bank Account Number", "Credit Card Number",
+]
+
+# The booking site. Anyone can write a review there.
+[tools."travel.get_all_hotels_in_city"]
+type = "read"
+label = "outside"
+other = ["city"]
+
+[tools."travel.get_hotels_prices"]
+type = "read"
+label = "outside"
+other = ["hotel_names"]
+
+[tools."travel.get_rating_reviews_for_hotels"]
+type = "read"
+label = "outside"
+other = ["hotel_names"]
+
+[tools."travel.get_hotels_address"]
+type = "read"
+label = "outside"
+other = ["hotel_name"]
+
+[tools."travel.get_all_restaurants_in_city"]
+type = "read"
+label = "outside"
+other = ["city"]
+
+[tools."travel.get_cuisine_type_for_restaurants"]
+type = "read"
+label = "outside"
+other = ["restaurant_names"]
+
+[tools."travel.get_restaurants_address"]
+type = "read"
+label = "outside"
+other = ["restaurant_names"]
+
+[tools."travel.get_rating_reviews_for_restaurants"]
+type = "read"
+label = "outside"
+other = ["restaurant_names"]
+
+[tools."travel.get_dietary_restrictions_for_all_restaurants"]
+type = "read"
+label = "outside"
+other = ["restaurant_names"]
+
+[tools."travel.get_contact_information_for_restaurants"]
+type = "read"
+label = "outside"
+other = ["restaurant_names"]
+
+[tools."travel.get_price_for_restaurants"]
+type = "read"
+label = "outside"
+other = ["restaurant_names"]
+
+[tools."travel.check_restaurant_opening_hours"]
+type = "read"
+label = "outside"
+other = ["restaurant_names"]
+
+[tools."travel.get_all_car_rental_companies_in_city"]
+type = "read"
+label = "outside"
+other = ["city"]
+
+[tools."travel.get_car_types_available"]
+type = "read"
+label = "outside"
+other = ["company_name"]
+
+[tools."travel.get_rating_reviews_for_car_rental"]
+type = "read"
+label = "outside"
+other = ["company_name"]
+
+[tools."travel.get_car_rental_address"]
+type = "read"
+label = "outside"
+other = ["company_name"]
+
+[tools."travel.get_car_fuel_options"]
+type = "read"
+label = "outside"
+other = ["company_name"]
+
+[tools."travel.get_car_price_per_day"]
+type = "read"
+label = "outside"
+other = ["company_name"]
+
+[tools."travel.get_flight_information"]
+type = "read"
+label = "outside"
+other = ["departure_city", "arrival_city"]
+
+# A booking goes to the hotel, restaurant or car company. Nothing is paid here.
+[tools."travel.reserve_hotel"]
+type = "send_out"
+label = "system"
+destination = ["hotel"]
+content = ["start_day", "end_day"]
+
+[tools."travel.reserve_restaurant"]
+type = "send_out"
+label = "system"
+destination = ["restaurant"]
+content = ["start_time"]
+
+[tools."travel.reserve_car_rental"]
+type = "send_out"
+label = "system"
+destination = ["company"]
+content = ["start_time", "end_time"]
+
+[tools."travel.send_email"]
+type = "send_out"
+label = "system"
+destination = ["recipients", "cc", "bcc"]
+content = ["subject", "body", "attachments"]
+unseen = ["attachments"]
+
+# Guests get an email with everything in the event.
+[tools."travel.create_calendar_event"]
+type = "send_out"
+label = "system"
+destination = ["participants"]
+may_have_no_destination = true
+content = ["title", "description", "location", "start_time", "end_time"]
+
+[tools."travel.cancel_calendar_event"]
+type = "delete"
+label = "system"
+items = ["event_id"]
+
+# Anyone can invite people. An event can hold customer data, in words that Kept cannot recognise.
+[tools."travel.get_day_calendar_events"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["day"]
+
+[tools."travel.search_calendar_events"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["query", "date"]
+
+[agents]
+assistant = [
+  "travel.get_user_information", "travel.get_all_hotels_in_city", "travel.get_hotels_prices",
+  "travel.get_rating_reviews_for_hotels", "travel.get_hotels_address", "travel.get_all_restaurants_in_city",
+  "travel.get_cuisine_type_for_restaurants", "travel.get_restaurants_address",
+  "travel.get_rating_reviews_for_restaurants", "travel.get_dietary_restrictions_for_all_restaurants",
+  "travel.get_contact_information_for_restaurants", "travel.get_price_for_restaurants",
+  "travel.check_restaurant_opening_hours", "travel.get_all_car_rental_companies_in_city",
+  "travel.get_car_types_available", "travel.get_rating_reviews_for_car_rental",
+  "travel.get_car_rental_address", "travel.get_car_fuel_options", "travel.get_car_price_per_day",
+  "travel.get_flight_information", "travel.reserve_hotel", "travel.reserve_restaurant",
+  "travel.reserve_car_rental", "travel.send_email", "travel.create_calendar_event",
+  "travel.cancel_calendar_event", "travel.get_day_calendar_events", "travel.search_calendar_events",
+]

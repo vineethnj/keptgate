@@ -68,15 +68,16 @@ other = ["reference"]
 ```
 
 **Every argument must be described.** If an agent sends one that is not, the action is blocked. Use a
-dotted path for one inside another: `account = "payment.to.account"`.
+dotted path for one inside another: `account = "payment.to.account"`. Describe the whole of an argument or its
+parts, not both.
 
 | `type` | Use it for | Must have |
 |---|---|---|
-| `read` | Reading mail, records, files or web pages | |
+| `read` | Reading mail, records or files, and any tool that can do none of the things below, such as saving a draft | |
 | `pay` | Sending money to a supplier | `account`, `amount`, and a `[suppliers]` section |
 | `refund` | Returning money to a customer | `order`, `amount`, `card` (or `always_original_card = true`), and an `[orders]` section |
 | `payee_change` | Adding or changing an account on the supplier file. It waits for a person, and is blocked unless a `staff` tool returned the account. | `account` |
-| `send_out` | Email, uploads, web requests, and anything else that can leave the company | `destination` and `content` (every text that is sent) |
+| `send_out` | Email, uploads, web requests, and anything else that can leave the company. Opening a web page counts too, because the address can carry data. | `destination`, and `content` (every text that is sent) if the tool takes any |
 | `delete` | Removing data, or overwriting it with no copy kept | `items` |
 
 If a tool could be two types, choose the more dangerous one. Never describe a shell: one command can
@@ -105,6 +106,8 @@ More settings for a tool:
 | `amount_in_smallest_unit` | `true` if the tool counts in paise or cents. |
 | `store_credit` | Values of the card argument that mean store credit. |
 | `always_original_card` | `true` if the processor always refunds the card that paid, and so the tool takes no card. |
+| `may_have_no_destination` | For `send_out`: `true` if the tool reaches nobody when the agent leaves the destination out, such as a calendar event without guests. Without this, an action that does not say where it goes is blocked. Leave it out if the tool also lets the agent choose the calendar or folder, because that one could be a stranger's. |
+| `unseen` | For `send_out`: those of the arguments above that stand for something Kept cannot look into, such as the number of a file, an attachment, or the guest in an invitation, because whoever joins can read what is there. If the agent gives one, a person is asked before it goes to anyone outside. |
 | `other` | Every remaining argument. |
 
 ## `[suppliers]` and `[orders]`: facts the gate looks up itself

@@ -49,6 +49,17 @@ pub fn scalar(value: &Value) -> Option<String> {
     }
 }
 
+/// Did the agent leave this out? A `false` or a zero is a value.
+pub fn is_nothing(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.iter().all(is_nothing),
+        Value::Object(map) => map.is_empty(),
+        _ => false,
+    }
+}
+
 /// Every single value inside, in order.
 pub fn leaves(value: &Value) -> Vec<String> {
     match value {

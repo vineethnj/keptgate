@@ -60,6 +60,7 @@ fn facts(file: &Value, ex: &Value) -> Facts {
         private_found: bool_of("private_values_found"),
         only_this_customers_data: bool_of("only_this_customers_data"),
         task_read_private: bool_of("task_read_private_data"),
+        unseen_content: bool_of("unseen_content").unwrap_or_default(),
         task_read_other_customers: bool_of("only_this_customers_data").map(|only| !only),
         approval: knows.get("approval").map(|a| Approval {
             by: text(&a["by"]),

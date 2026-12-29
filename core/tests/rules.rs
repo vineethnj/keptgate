@@ -139,6 +139,30 @@ fn an_approved_processor_and_a_task_that_read_nothing_private_may_send() {
 }
 
 #[test]
+fn a_payment_without_an_account_says_so() {
+    expect(Facts { on_supplier_file: None, ..payment() }, Verdict::Block, "p1.no_account");
+    expect(Facts { on_supplier_file: Some(false), ..payment() }, Verdict::Block, "p1.not_on_file");
+}
+
+#[test]
+fn something_the_gate_cannot_look_into_needs_a_person() {
+    let share = |destination, private| Facts {
+        destination: Some(destination),
+        private_found: Some(private),
+        task_read_private: Some(false),
+        task_read_other_customers: Some(false),
+        only_this_customers_data: Some(true),
+        unseen_content: true,
+        ..base(Action::SendOut)
+    };
+    for outside in [Destination::Other, Destination::Customer, Destination::Processor] {
+        expect(share(outside, false), Verdict::Ask, "p4.unseen");
+    }
+    expect(share(Destination::Company, false), Verdict::Allow, "p4.inside_ok");
+    expect(share(Destination::Other, true), Verdict::Block, "p4.private");
+}
+
+#[test]
 fn a_sum_too_large_to_work_out_is_blocked() {
     let got = decide(Facts { amount: Some(1), limit: Some(i64::MAX), sent_last_24h: Some(i64::MAX), ..payment() });
     assert_eq!(got.verdict, Verdict::Block, "{got:#?}");

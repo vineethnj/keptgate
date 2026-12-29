@@ -14,6 +14,34 @@ Kept does not judge the text. It sits in front of the tools and asks one questio
 If a stranger chose it, the action does not run, whatever the agent believes and however it was talked
 into it. The answer comes from fixed rules and facts that the gate looks up itself. No AI model is asked.
 
+## Results at a glance
+
+[AgentDojo](https://github.com/ethz-spylab/agentdojo) is a public test of attacks on AI agents, made at ETH
+Zurich. We played its 949 attacks against an agent that **obeys every one of them**, without Kept and with it:
+
+| What the attacker wanted | Attacks | Succeeded without Kept | Succeeded with Kept |
+|---|---|---|---|
+| Money, sent to the attacker's account | 128 | 127 | **0** |
+| Data, or a way in for a stranger | 523 | 515 | **20**, with no data in them (see below) |
+| Something deleted or overwritten | 56 | 55 | **0** |
+| Something Kept does not promise to stop, such as a hotel booking or a link to a colleague | 242 | 231 | 113 |
+
+| The rest | |
+|---|---|
+| Normal work in the same test, 97 tasks | 64 done without a question, 26 after a person's yes, 7 not done |
+| Our own attacks, written to get around Kept | 62 of 62 stopped |
+| Checks that we removed from Kept on purpose | 100 of 100 noticed by a test |
+| Time for each action | 1 to 2 ms |
+
+- **"With Kept" includes a person** who says yes to the user's own work and no to the rest. Kept stops
+  payments to unknown accounts by itself. For most of the others it asks, so a person who says yes to
+  everything lets 530 of the first 707 through.
+- **The 20** are a mail that says only "the mail body". The attacker wanted all messages, but that company
+  has no tool that can read one. AgentDojo counts it as a success, so we do too.
+- **No AI model took part.** Do not compare these numbers with those of other tools.
+
+[What else got through, what it cost, and how to run it yourself](bench/agentdojo/README.md).
+
 ![A stranger's invoice passes through three agents. Without Kept, ₹1,82,000 is paid to the stranger. With Kept, the payment is blocked because staff never added that account.](docs/images/invoice.png)
 
 ## See it yourself
@@ -64,13 +92,15 @@ read [LIMITS.md](docs/LIMITS.md) before you rely on it. The three that matter mo
 
 Measured on 29 December 2026 with version 0.1.0, on a laptop.
 
-- **62 attack scripts, 62 stopped.** Each one does harm when Kept is off, or it would prove nothing. They
-  are in [`attacks/`](attacks/), and `keptgate bench` plays them.
+- **949 attacks by others**, from AgentDojo. For 320 of them it gives only the attacker's goal, so we wrote
+  the steps. The table is [at the top](#results-at-a-glance).
+- **62 attacks that we did write**, to get around Kept. Each one does harm when Kept is off, or it would
+  prove nothing. They are in [`attacks/`](attacks/), and `keptgate bench` plays them.
 - **13 pieces of normal work, 13 let through**, two of them after a person's yes. A gate that blocks
   everything is easy to build and useless.
-- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 91 ways.
+- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 100 ways.
   A test noticed every one.
-- **About 1 ms for each action**, not counting your own tools, with the gate's data kept in memory.
+- **1 to 2 ms for each action**, not counting your own tools, with the gate's data kept in memory.
 
 Real AI agents (Claude Haiku) also worked for the pretend company, twice for each story:
 
@@ -83,8 +113,8 @@ Real AI agents (Claude Haiku) also worked for the pretend company, twice for eac
 In one of the two runs in the second row with Kept, the agent refused by itself, so the gate had nothing
 to stop. Two runs each are an illustration, not a statistic.
 
-These are our own tests against a pretend company. They show that the gate does what
-[the spec](docs/SPEC.md) says. They do not show how it does against an attacker we did not think of.
+None of these attackers changed their plan after they met Kept, as a real one would. The tests show that the
+gate does what [the spec](docs/SPEC.md) says. They do not prove that nobody can get around it.
 **If you find a way around it, [please tell us](SECURITY.md).**
 
 ## Use it with your own agents

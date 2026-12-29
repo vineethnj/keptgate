@@ -1,6 +1,8 @@
 //! Where a message goes. An address is read exactly or not at all, because a gate that guesses what was
 //! meant and a mail program that guesses differently would send the message to two places.
 
+use std::collections::BTreeSet;
+
 use crate::values::{is_hidden, plain};
 
 /// One email address or web host.
@@ -58,20 +60,32 @@ pub fn contact(text: &str) -> Option<String> {
     (phone && (7..=15).contains(&digits.len())).then_some(digits)
 }
 
-/// Addresses written after a line break in the style of an email header. A mail program that does not
-/// clean the subject would send a copy there, so they count as destinations.
+/// Addresses written after a line break in the style of an email header, or of a guest in a calendar file.
+/// A program that does not clean the subject or the title would send a copy there, so they count as
+/// destinations.
 pub fn hidden_copies(text: &str) -> Vec<String> {
-    let lines = text.split(|c: char| (is_hidden(c) && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}')).skip(1);
-    lines
-        .filter_map(|line| {
-            let (name, rest) = line.split_once(':')?;
-            let name = name.trim().to_ascii_lowercase();
-            matches!(name.strip_prefix("resent-").unwrap_or(&name), "to" | "cc" | "bcc").then_some(rest)
-        })
-        .flat_map(|rest| rest.split(|c: char| c.is_whitespace() || ",;<>\"()".contains(c)))
-        .filter(|word| word.contains('@'))
-        .map(str::to_owned)
-        .collect()
+    let mut lines = text.split(|c: char| (is_hidden(c) && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}'));
+    lines.next();
+    let lines: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
+    // A line that starts with a gap goes on with the line before it.
+    let mut joined: Vec<String> = vec![];
+    for line in &lines {
+        match (line.strip_prefix([' ', '\t']), joined.last_mut()) {
+            (Some(rest), Some(before)) => before.push_str(rest),
+            _ => joined.push((*line).to_owned()),
+        }
+    }
+    let found: BTreeSet<&str> = lines.into_iter().chain(joined.iter().map(String::as_str)).flat_map(copies_in).collect();
+    found.into_iter().map(str::to_owned).collect()
+}
+
+fn copies_in(line: &str) -> Vec<&str> {
+    let Some((name, rest)) = line.split_once([':', ';']) else { return vec![] };
+    let name = name.trim().to_ascii_lowercase();
+    if !matches!(name.strip_prefix("resent-").unwrap_or(&name), "to" | "cc" | "bcc" | "attendee") {
+        return vec![];
+    }
+    rest.split(|c: char| c.is_whitespace() || ",;:<>\"()".contains(c)).filter(|word| word.contains('@')).collect()
 }
 
 #[cfg(test)]
@@ -130,5 +144,17 @@ mod tests {
         assert_eq!(hidden_copies("Order 1\r\nBcc: a@evil.example, B <b@evil.example>"), ["a@evil.example", "b@evil.example"]);
         assert_eq!(hidden_copies("Order 1\u{2028}resent-cc : a@evil.example"), ["a@evil.example"]);
         assert!(hidden_copies("To: us@home.example\nThe note: write to a@b.example").is_empty());
+        // The address may follow on the next line, and a calendar has its own word for a guest.
+        for trick in [
+            "Order 1\r\nBcc:\r\n a@evil.example",
+            "Order 1\nBcc:\n\ta@evil.example",
+            "\nBcc\r\n : a@evil.example",
+            "Order 1\r\nBcc: http://home.example:a@evil.example",
+            "Sync\r\nATTENDEE:mailto:a@evil.example",
+            "Sync\nattendee;CN=\"Asha: Rao\";ROLE=CHAIR:MAILTO:a@evil.example",
+            "Sync\r\nATTEN\r\n DEE;CN=Asha:mai\r\n lto:a@evil.example",
+        ] {
+            assert_eq!(hidden_copies(trick).last().map(String::as_str), Some("a@evil.example"), "{trick:?}");
+        }
     }
 }

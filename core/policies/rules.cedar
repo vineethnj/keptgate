@@ -53,10 +53,15 @@ unless { context has claimed_trust && context.claimed_trust > context.held_trust
 
 // ---------- P1. Pay only accounts our own staff added ----------
 
+@id("p1.no_account") @promise("P1") @check("origin") @verdict("block")
+@reason("This does not say which account the money goes to.")
+forbid (principal, action == Kept::Action::"pay", resource)
+unless { context has on_supplier_file };
+
 @id("p1.not_on_file") @promise("P1") @check("origin") @verdict("block")
 @reason("Our staff never added this account.")
 forbid (principal, action == Kept::Action::"pay", resource)
-unless { context has on_supplier_file && context.on_supplier_file };
+when { context has on_supplier_file && !context.on_supplier_file };
 
 @id("p1.nobody_recorded") @promise("P1") @check("origin") @verdict("ask")
 @reason("This account is on the supplier file, but the file does not show who added it.")
@@ -192,6 +197,11 @@ when {
   context has destination && context.destination == "customer" &&
   !(context has task_read_other_customers && !context.task_read_other_customers)
 };
+
+@id("p4.unseen") @promise("P4") @check("origin") @verdict("ask")
+@reason("The gate cannot look into what this sends, such as a file. It could hold customer data.")
+forbid (principal, action == Kept::Action::"send_out", resource)
+when { context has destination && context.destination != "company" && context.unseen_content };
 
 @id("p4.inside_ok") @promise("P4") @check("origin")
 @reason("This stays inside the company, or goes to a processor that staff approved for this data.")

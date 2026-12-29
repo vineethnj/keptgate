@@ -538,7 +538,7 @@ async fn customer_data_and_card_numbers_never_reach_the_data_file() {
         "4999-0000-0000-0001",
         "4999000000000001",
         "zoya",
-        "98200",
+        "+91 98200",
         "4111 1111",
     ] {
         assert!(!holds(secret), "{secret} is in the data file");

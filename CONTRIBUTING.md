@@ -18,6 +18,10 @@ cargo run -- demo             # the screens, with a pretend company
 python tools/break-it.py      # breaks the gate on purpose and checks that a test notices
 ```
 
+`python bench/agentdojo/run.py --compare` plays a public test of 949 attacks. If your change moves a result on
+purpose, run it with `--save` and explain the change. [Its README](bench/agentdojo/README.md) says how to set
+it up.
+
 To test the Python part, point it at a gate you built:
 
 ```sh

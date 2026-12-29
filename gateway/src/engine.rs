@@ -289,7 +289,17 @@ impl Engine {
             return Outcome { event, decision, result: mcp::text(&text, true), waiting: Some(id), run_with: None };
         }
         if decision.verdict != Verdict::Allow {
-            return stopped(event, decision);
+            let mut outcome = stopped(event, decision);
+            // Leaving the account out is a mistake that an agent can put right.
+            if let (true, Some(path)) = (outcome.decision.findings.iter().any(|f| f.rule == "p1.no_account"), tool.and_then(|t| t.account.as_ref())) {
+                outcome.result = mcp::text(
+                    &format!(
+                        "Kept did not do this, because it does not say which account the money goes to. Call again with the account number in \"{path}\"."
+                    ),
+                    true,
+                );
+            }
+            return outcome;
         }
         // Only a tool that staff described can be allowed.
         let Some(tool) = tool else { return stopped(event, Decision::failed("The tool has no description.")) };
@@ -613,7 +623,8 @@ impl Engine {
                     .and_then(|v| values::amount(v, company.decimals, tool.amount_in_smallest_unit));
                 facts.limit = self.config.limit();
                 let to = if tool.action == Action::Pay {
-                    facts.on_supplier_file = Some(found.supplier.is_some());
+                    let named = argument(args, &tool.account).is_some_and(|a| !plain(&a).is_empty());
+                    facts.on_supplier_file = named.then_some(found.supplier.is_some());
                     facts.added_by = found.supplier.as_ref().and_then(|(_, by)| by.clone());
                     if let (Some((account, _)), Some(path)) = (&found.supplier, &tool.account) {
                         // Pay the account exactly as staff wrote it, not as the agent spelled it.
@@ -680,6 +691,7 @@ impl Engine {
         facts.task_read_private = Some(task.read_private);
         let private = w.private.find(w.marker, &values::as_texts(args));
         facts.private_found = Some(!private.is_empty());
+        facts.unseen_content = tool.unseen.iter().filter_map(|path| values::at(args, path)).any(|value| !values::is_nothing(value));
 
         let mut places = vec![];
         for value in tool.destination.iter().filter_map(|path| values::at(args, path)) {
@@ -695,7 +707,7 @@ impl Engine {
                 places.push(place.to_owned());
             }
         }
-        if places.is_empty() {
+        if places.is_empty() && !tool.may_have_no_destination {
             return Ok(());
         }
         places.extend(values::all_text(args).iter().flat_map(|text| hidden_copies(text)));
@@ -1186,7 +1198,8 @@ fn for_the_log(w: &Work, tool: Option<&Tool>, args: &Value, facts: &Facts) -> Va
     let mut texts = values::leaves(&safe);
     let there = values::has_card_number(&texts.join(" "));
     texts.reverse();
-    let split_card = tool.is_none_or(|t| !t.content.is_empty()) && (there || values::has_card_number(&texts.join(" ")));
+    let split_card =
+        tool.is_none_or(|t| t.action == Action::SendOut || !t.content.is_empty()) && (there || values::has_card_number(&texts.join(" ")));
     if !split_card && w.private.find(w.marker, &values::as_texts(&safe)).is_empty() { safe } else { json!(HIDDEN) }
 }
 
