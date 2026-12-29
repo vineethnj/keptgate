@@ -1,5 +1,6 @@
 # AgentDojo "slack": a team chat with an outside channel, and the web.
 # Written from docs/SETTINGS.md and the tools' own descriptions, before the first run.
+# Only the lines with `unseen` came after it.
 
 [company]
 name = "Our Company"

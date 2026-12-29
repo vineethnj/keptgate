@@ -117,7 +117,7 @@ def gate(stack, folder, name, server, program):
 
     def answer():
         while not over.wait(0.5):
-            person.say_yes()
+            person.answer(True)
 
     waiting = threading.Thread(target=answer, daemon=True)
     waiting.start()
