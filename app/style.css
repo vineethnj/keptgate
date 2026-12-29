@@ -3,17 +3,18 @@
 @font-face { font-family: "Anek Latin"; src: url(anek.woff2) format("woff2"); font-weight: 400 800; font-stretch: 75% 100%; font-display: block; }
 :root {
   color-scheme: light dark;
-  --in: light-dark(#e6ede7, #1a3a33);
-  --out: #0c2722; /* the same in both themes, so the right side can always use the light text */
-  --sheet: light-dark(#f8fbf7, #234840);
-  --ink: light-dark(#10261f, #edf5ee);
-  --soft: light-dark(#4a5f56, #b3c8bd);
-  --rule: light-dark(#bccac0, #3c6157);
+  /* White and black. Colour is left for what matters: the gate, a stranger, and what was stopped or waits. */
+  --in: light-dark(#ffffff, #262626);
+  --out: #0a0a0a; /* the same in both themes, so the right side can always use the light text */
+  --sheet: light-dark(#f2f2f2, #363636);
+  --ink: light-dark(#0a0a0a, #ffffff);
+  --soft: light-dark(#575757, #bdbdbd);
+  --rule: light-dark(#cfcfcf, #555555);
   --gate: light-dark(#d9431a, #ff6d3f);
   --staff: var(--ink);
   --customer: light-dark(#1f57c3, #92b8ff);
   --outside: light-dark(#b81361, #ff8dbd);
-  --allow: light-dark(#0a6b43, #74dfa9);
+  --allow: var(--ink);
   --ask: light-dark(#8a4b00, #ffc46b);
   --block: light-dark(#ab3410, #ff9a78);
   --split: 60%;
@@ -34,13 +35,13 @@ a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1.5p
 button, input, select { font: inherit; color: inherit; }
 button { min-height: 48px; padding: 2px 22px 0; border: 2px solid var(--ink); border-radius: 3px; background: none; font-size: 20px; font-weight: 700; font-stretch: 84%; cursor: pointer; }
 button:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); }
-button.main { background: var(--ink); color: light-dark(#f8fbf7, #0c2722); }
+button.main { background: var(--ink); color: light-dark(#ffffff, #0a0a0a); }
 button.main:hover { background: color-mix(in srgb, var(--ink) 86%, var(--gate)); }
 button:disabled { opacity: .5; cursor: default; }
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 2px; }
-input, select { min-height: 48px; padding: 2px 14px 0; border: 2px solid light-dark(#6f857b, #83a498); border-radius: 3px; background: var(--sheet); width: 100%; }
-select { appearance: none; padding-right: 40px; background: linear-gradient(45deg, transparent 50%, var(--ink) 50%) calc(100% - 22px) 55% / 7px 7px no-repeat, linear-gradient(-45deg, transparent 50%, var(--ink) 50%) calc(100% - 15px) 55% / 7px 7px no-repeat, var(--sheet); }
-option { background: var(--sheet); color: var(--ink); }
+input, select { min-height: 48px; padding: 2px 14px 0; border: 2px solid light-dark(#757575, #979797); border-radius: 3px; background: var(--in); width: 100%; }
+select { appearance: none; padding-right: 40px; background: linear-gradient(45deg, transparent 50%, var(--ink) 50%) calc(100% - 22px) 55% / 7px 7px no-repeat, linear-gradient(-45deg, transparent 50%, var(--ink) 50%) calc(100% - 15px) 55% / 7px 7px no-repeat, var(--in); }
+option { background: var(--in); color: var(--ink); }
 input[type=checkbox] { appearance: none; width: 26px; height: 26px; min-height: 0; padding: 0; flex: none; display: grid; place-content: center; cursor: pointer; }
 input:checked { background: var(--ink); border-color: var(--ink); }
 input:checked::before { content: ""; width: 14px; height: 8px; border: solid var(--in); border-width: 0 0 3px 3px; rotate: -45deg; translate: 0 -2px; }
@@ -197,7 +198,7 @@ details[open] > summary { margin-bottom: 10px; }
 .lines h3 span { font-weight: 450; }
 .lines .way { height: 6px; background: var(--ink); position: relative; }
 .lines .allow .way { margin-right: -38px; z-index: 1; }
-.lines .allow .way::after { content: ""; position: absolute; right: 0; top: 0; width: 38px; height: 6px; background: #edf5ee; }
+.lines .allow .way::after { content: ""; position: absolute; right: 0; top: 0; width: 38px; height: 6px; background: #ffffff; }
 .lines .block .way::after, .lines .ask .way::after { content: ""; position: absolute; right: -6px; top: -21px; width: 12px; height: 48px; border-radius: 6px; background: var(--gate); }
 .lines .ask .way::after { background: linear-gradient(var(--gate) 0 17px, transparent 17px 31px, var(--gate) 31px); }
 .lines .out { display: grid; align-content: center; padding-block: 10px; font-size: 16px; line-height: 1.3; }
