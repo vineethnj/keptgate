@@ -23,7 +23,8 @@ CORE, GATE = ["-p", "keptgate-core"], ["-p", "keptgate", "--test", "attacks", "-
 BREAKS = [
     ("core: a yes lifts a block", "core/src/lib.rs", "if top.verdict == Verdict::Ask\n", "if top.verdict != Verdict::Allow\n", CORE),
     ("core: a rule that cannot be worked out is skipped", "core/src/lib.rs", "return Err(error.to_string());", "let _ = error;", CORE),
-    ("rules: P1 lets unknown accounts through", "core/policies/rules.cedar", "unless { context has on_supplier_file && context.on_supplier_file };", "when { false };", CORE),
+    ("rules: P1 lets unknown accounts through", "core/policies/rules.cedar", "when { context has on_supplier_file && !context.on_supplier_file };", "when { false };", CORE),
+    ("rules: a payment need not say where it goes", "core/policies/rules.cedar", "unless { context has on_supplier_file };", "when { false };", CORE),
     ("rules: P3 allows one unit above the limit", "core/policies/rules.cedar", "context.amount > context.limit }", "context.amount > context.limit + 1 }", CORE),
     ("rules: P3 forgets earlier payments", "core/policies/rules.cedar", "context.amount + context.sent_last_24h > context.limit", "false", CORE),
     ("rules: a new account needs no yes", "core/policies/rules.cedar", 'forbid (principal, action == Kept::Action::"payee_change", resource);', 'forbid (principal, action == Kept::Action::"payee_change", resource) when { false };', CORE),

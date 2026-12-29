@@ -12,6 +12,7 @@ The first version.
   tools that are Python functions, and can start the gate itself.
 - `may_have_no_destination` for tools such as a calendar event without guests, and `unseen` for files and
   invitations that the gate cannot look into. Both came out of testing Kept on AgentDojo.
+- AgentDojo, a public test: 949 attacks and 97 normal tasks, with every result saved and compared.
 - Attack scripts, normal work, and a tool that breaks the gate on purpose to test the tests.
 
 Settings, the file format of the log and the screens can still change before 1.0.

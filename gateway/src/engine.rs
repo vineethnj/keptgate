@@ -289,7 +289,17 @@ impl Engine {
             return Outcome { event, decision, result: mcp::text(&text, true), waiting: Some(id), run_with: None };
         }
         if decision.verdict != Verdict::Allow {
-            return stopped(event, decision);
+            let mut outcome = stopped(event, decision);
+            // Leaving the account out is a mistake that an agent can put right.
+            if let (true, Some(path)) = (outcome.decision.findings.iter().any(|f| f.rule == "p1.no_account"), tool.and_then(|t| t.account.as_ref())) {
+                outcome.result = mcp::text(
+                    &format!(
+                        "Kept did not do this, because it does not say which account the money goes to. Call again with the account number in \"{path}\"."
+                    ),
+                    true,
+                );
+            }
+            return outcome;
         }
         // Only a tool that staff described can be allowed.
         let Some(tool) = tool else { return stopped(event, Decision::failed("The tool has no description.")) };
@@ -1033,9 +1043,7 @@ struct Ruled {
 }
 
 fn stopped(event: i64, decision: Decision) -> Outcome {
-    // Leaving the account out is a mistake that an agent can put right.
-    let next = if decision.findings.iter().any(|f| f.rule == "p1.no_account") { "Name the account, and call again." } else { "Do not try again." };
-    let result = mcp::text(&format!("Blocked by Kept. {} {next}", decision.reason), true);
+    let result = mcp::text(&format!("Blocked by Kept. {} Do not try again.", decision.reason), true);
     Outcome { event, decision, result, waiting: None, run_with: None }
 }
 

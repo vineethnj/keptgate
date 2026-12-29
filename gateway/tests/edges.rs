@@ -399,7 +399,7 @@ async fn the_supplier_file_is_read_as_staff_wrote_it() {
     for nobody in [json!({ "amount": 5 }), json!({ "account": null, "amount": 5 }), json!({ "account": " - ", "amount": 5 })] {
         let outcome = pay(nobody.clone()).await;
         assert_eq!(outcome.decision.verdict, Verdict::Block, "{nobody}");
-        assert!(words(&outcome).ends_with("Name the account, and call again."), "{}", words(&outcome));
+        assert!(words(&outcome).ends_with("Call again with the account number in \"account\"."), "{}", words(&outcome));
     }
 }
 
