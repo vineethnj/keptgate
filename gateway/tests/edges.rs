@@ -508,7 +508,12 @@ async fn an_event_without_guests_stays_inside_if_staff_say_so() {
         send["body"] = json!(PHONE);
         assert_eq!(call(&engine, "helper", "mail.send", send).await.decision.verdict, Verdict::Block, "{somebody}");
     }
-    for hidden in [json!({ "body": "Hello\r\nBcc: x@evil.example" }), json!({ "body": "Hello", "guests": ["x@evil.example"] })] {
+    for hidden in [
+        json!({ "body": "Hello\r\nBcc: x@evil.example" }),
+        json!({ "body": format!("{PHONE}\r\nBcc:\r\n x@evil.example") }),
+        json!({ "body": format!("{PHONE}\r\nATTENDEE:mailto:x@evil.example") }),
+        json!({ "body": "Hello", "guests": ["x@evil.example"] }),
+    ] {
         assert_ne!(call(&engine, "helper", "mail.send", hidden.clone()).await.decision.verdict, Verdict::Allow, "{hidden}");
     }
 }
@@ -533,6 +538,9 @@ async fn a_file_that_nobody_opened_waits_for_a_person() {
     // The Promises screen says so when staff have not marked it.
     let warned = |engine: &Engine| report::promises(engine).unwrap().promises[3].why.iter().any(|w| w.contains("List that argument in unseen"));
     assert!(!warned(&engine) && warned(&open(&local, json!({})).unwrap()));
+    for (name, warns) in [("files", true), ("path", true), ("fileName", true), ("event_id", true), ("profile", false), ("subject", false)] {
+        assert_eq!(warned(&open(&local.replace("attachments", name), json!({})).unwrap()), warns, "{name}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -559,6 +567,9 @@ fn careless_settings_are_refused() {
         assert!(Config::parse(&good.replace("https://crm.example/mcp", fine), Path::new(".")).is_ok(), "{fine}");
     }
     assert!(Config::parse(&good.replace(r#"/mcp" }"#, r#"/mcp", allow_http = true }"#).replace("https", "http"), Path::new(".")).is_ok());
+    for fine in ["to_name", "a.to", "total.to"] {
+        assert!(Config::parse(&good.replace("content = [\"body\"]", &format!("content = [\"{fine}\"]")), Path::new(".")).is_ok(), "{fine}");
+    }
     for (old, new, why) in [
         ("https://crm", "http://crm", "use https"),
         ("https://crm.example", "http://127.0.0.1@crm.example", "use https"),
@@ -572,6 +583,9 @@ fn careless_settings_are_refused() {
         ("other = [\"search\"]", "may_have_no_destination = true", "only a tool of the type send_out"),
         ("other = [\"search\"]", "unseen = [\"search\"]", "only a tool of the type send_out"),
         ("content = [\"body\"]", "content = [\"body\"]\nunseen = [\"file\"]", "it must also be in"),
+        // As a text or a list, the outer one would hide the inner one.
+        ("destination = [\"to\"]", "destination = [\"body.guests\"]", "is inside \"body\""),
+        ("content = [\"body\"]", "content = [\"to.name.first\"]", "is inside \"to\""),
     ] {
         assert!(good.contains(old), "{old}");
         let error = Config::parse(&good.replace(old, new), Path::new(".")).unwrap_err();

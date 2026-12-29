@@ -253,10 +253,14 @@ impl Tool {
         self.other.iter().any(|path| NAMES.iter().any(|name| crate::values::plain(path).contains(name)))
     }
 
-    /// Does it send something by its number that the gate cannot look into, without staff having said so?
+    /// Does it send something by its name or number that the gate cannot look into, without staff having
+    /// said so?
     pub fn has_unmarked_file(&self) -> bool {
-        const NAMES: [&str; 6] = ["ATTACH", "FILEID", "FILEPATH", "DOCUMENTID", "DOCID", "DRIVEID"];
-        let named = |path: &str| NAMES.iter().any(|name| crate::values::plain(path).contains(name));
+        const NAMES: [&str; 7] = ["ATTACH", "FILE", "PATH", "DOCUMENTID", "DOCID", "DRIVEID", "EVENTID"];
+        let named = |path: &str| {
+            let path = crate::values::plain(path).replace("PROFILE", "");
+            NAMES.iter().any(|name| path.contains(name))
+        };
         self.action == Action::SendOut && self.described().any(|path| named(path) && !self.unseen.iter().any(|u| u == path))
     }
 
@@ -488,9 +492,16 @@ impl Config {
             }
         }
         let mut seen = BTreeSet::new();
-        match tool.described().find(|a| !seen.insert(*a)) {
-            Some(twice) => Err(format!("the argument \"{twice}\" is described twice")),
-            None => Ok(()),
+        if let Some(twice) = tool.described().find(|a| !seen.insert(*a)) {
+            return Err(format!("the argument \"{twice}\" is described twice"));
         }
+        // If the agent sends the outer one as a text or a list, the gate would not find the inner one in it,
+        // and the tool might.
+        for inner in &seen {
+            if let Some((end, _)) = inner.match_indices('.').find(|(end, _)| seen.contains(&inner[..*end])) {
+                return Err(format!("\"{inner}\" is inside \"{}\", so describe only the parts, each by itself", &inner[..end]));
+            }
+        }
+        Ok(())
     }
 }

@@ -68,7 +68,8 @@ other = ["reference"]
 ```
 
 **Every argument must be described.** If an agent sends one that is not, the action is blocked. Use a
-dotted path for one inside another: `account = "payment.to.account"`.
+dotted path for one inside another: `account = "payment.to.account"`. Describe the whole of an argument or its
+parts, not both.
 
 | `type` | Use it for | Must have |
 |---|---|---|
@@ -105,7 +106,7 @@ More settings for a tool:
 | `amount_in_smallest_unit` | `true` if the tool counts in paise or cents. |
 | `store_credit` | Values of the card argument that mean store credit. |
 | `always_original_card` | `true` if the processor always refunds the card that paid, and so the tool takes no card. |
-| `may_have_no_destination` | For `send_out`: `true` if the tool reaches nobody when the agent leaves the destination out, such as a calendar event without guests. Without this, an action that does not say where it goes is blocked. |
+| `may_have_no_destination` | For `send_out`: `true` if the tool reaches nobody when the agent leaves the destination out, such as a calendar event without guests. Without this, an action that does not say where it goes is blocked. Leave it out if the tool also lets the agent choose the calendar or folder, because that one could be a stranger's. |
 | `unseen` | For `send_out`: those of the arguments above that stand for something Kept cannot look into, such as the number of a file, an attachment, or the guest in an invitation, because whoever joins can read what is there. If the agent gives one, a person is asked before it goes to anyone outside. |
 | `other` | Every remaining argument. |
 
