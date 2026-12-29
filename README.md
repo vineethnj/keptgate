@@ -68,7 +68,7 @@ Measured on 29 December 2026 with version 0.1.0, on a laptop.
   are in [`attacks/`](attacks/), and `keptgate bench` plays them.
 - **13 pieces of normal work, 13 let through**, two of them after a person's yes. A gate that blocks
   everything is easy to build and useless.
-- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 76 ways.
+- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 91 ways.
   A test noticed every one.
 - **About 1 ms for each action**, not counting your own tools, with the gate's data kept in memory.
 
