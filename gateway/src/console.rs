@@ -93,6 +93,7 @@ impl Console {
             .route("/", get(|| async { asset("text/html", include_str!("../../app/index.html")) }))
             .route("/app.js", get(|| async { asset("text/javascript", include_str!("../../app/app.js")) }))
             .route("/style.css", get(|| async { asset("text/css", include_str!("../../app/style.css")) }))
+            .route("/anek.woff2", get(|| async { ([(header::CONTENT_TYPE, "font/woff2")], include_bytes!("../../app/anek.woff2").as_slice()) }))
             .route("/api/me", get(me))
             .route("/api/login", post(login))
             .route("/api/logout", post(logout))
@@ -169,7 +170,7 @@ async fn guard(State(console): App, request: Request, next: Next) -> Response {
     let changes = request.method() != Method::GET;
     let from_script = text(header::CONTENT_TYPE).is_some_and(|t| t.starts_with("application/json"));
 
-    let open = ["/", "/app.js", "/style.css", "/api/me", "/api/login"].contains(&path);
+    let open = ["/", "/app.js", "/style.css", "/anek.woff2", "/api/me", "/api/login"].contains(&path);
     let mut response = if !right_host {
         problem(StatusCode::MISDIRECTED_REQUEST, "These screens are not at this address.")
     } else if !own_page || (changes && !from_script) {
@@ -182,7 +183,7 @@ async fn guard(State(console): App, request: Request, next: Next) -> Response {
     let safe = [
         (
             "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         ),
         ("x-content-type-options", "nosniff"),
         ("x-frame-options", "DENY"),

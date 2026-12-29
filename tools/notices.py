@@ -33,8 +33,15 @@ def allowed(expression: str) -> bool:
 # The systems we make programs for. Libraries for others, such as Android, are not built in.
 SYSTEMS = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 APACHE = "Used under the Apache License 2.0. Its text is in the file LICENSE that comes with keptgate."
+FONT = (Path(__file__).parent.parent / "app" / "anek-OFL.txt").read_text(encoding="utf-8")
 # Built in too, but not as libraries that cargo knows.
 OTHERS = f"""
+{'=' * 80}
+Anek Latin, the typeface of the screens
+OFL-1.1
+https://github.com/EkType/Anek
+
+{FONT}
 {'=' * 80}
 The Rust standard library
 MIT OR Apache-2.0

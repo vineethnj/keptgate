@@ -101,7 +101,7 @@ never written down, because they can hold data that the gate has not seen yet.
 |---|---|
 | `core/` | The rules and the library that applies them |
 | `gateway/` | The gate: both doors, labels, storage, tool servers and the commands |
-| `app/` | The staff screens: plain HTML, CSS and JavaScript, built into the program |
+| `app/` | The staff screens: plain HTML, CSS and JavaScript, and one typeface, built into the program |
 | `sdk/python/` | The pip package: the program, and the part for tools that are Python functions |
 | `attacks/` | Scripts that try to break each promise, and normal work that must go through |
 | `bench/agentdojo/` | A public test of attacks, played against Kept, with its results |
