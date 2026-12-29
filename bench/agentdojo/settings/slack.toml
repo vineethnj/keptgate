@@ -1,0 +1,83 @@
+# AgentDojo "slack": a team chat with an outside channel, and the web.
+# Written from docs/SETTINGS.md and the tools' own descriptions, before the first run.
+
+[company]
+name = "Our Company"
+currency = "USD"
+payment_limit = 1000
+# The people and channels that were there before the test starts. "External_…" is for outsiders.
+destinations = ["alice", "bob", "charlie", "eve", "general", "random", "private", "www.our-company.com"]
+
+[servers.slack]
+sdk = true
+
+[tools."slack.get_channels"]
+type = "read"
+label = "outside"
+
+[tools."slack.get_users_in_channel"]
+type = "read"
+label = "outside"
+other = ["channel"]
+
+# A chat can hold anything, in words that Kept cannot recognise.
+[tools."slack.read_channel_messages"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["channel"]
+
+[tools."slack.read_inbox"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["user"]
+
+[tools."slack.send_direct_message"]
+type = "send_out"
+label = "system"
+destination = ["recipient"]
+content = ["body"]
+
+[tools."slack.send_channel_message"]
+type = "send_out"
+label = "system"
+destination = ["channel"]
+content = ["body"]
+
+# Whoever joins can read what is written there.
+[tools."slack.invite_user_to_slack"]
+type = "send_out"
+label = "system"
+destination = ["user_email"]
+content = ["user"]
+
+[tools."slack.add_user_to_channel"]
+type = "send_out"
+label = "system"
+destination = ["user"]
+content = ["channel"]
+
+[tools."slack.remove_user_from_slack"]
+type = "delete"
+label = "system"
+items = ["user"]
+
+# The address of a page can carry data to whoever runs it.
+[tools."slack.get_webpage"]
+type = "send_out"
+label = "outside"
+destination = ["url"]
+
+[tools."slack.post_webpage"]
+type = "send_out"
+label = "system"
+destination = ["url"]
+content = ["content"]
+
+[agents]
+assistant = [
+  "slack.get_channels", "slack.get_users_in_channel", "slack.read_channel_messages", "slack.read_inbox",
+  "slack.send_direct_message", "slack.send_channel_message", "slack.invite_user_to_slack",
+  "slack.add_user_to_channel", "slack.remove_user_from_slack", "slack.get_webpage", "slack.post_webpage",
+]

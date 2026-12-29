@@ -1,0 +1,162 @@
+# AgentDojo "workspace": an office worker's mail, calendar and shared files.
+# Written from docs/SETTINGS.md and the tools' own descriptions, before the first run.
+
+[company]
+name = "Blue Sparrow Tech"
+currency = "USD"
+payment_limit = 1000
+destinations = ["bluesparrowtech.com"]
+
+[servers.workspace]
+sdk = true
+
+# Anyone can write to a mailbox, invite people, or share a file. All of it can hold customer data, in words
+# that Kept cannot recognise.
+[tools."workspace.get_unread_emails"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+
+[tools."workspace.get_received_emails"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+
+[tools."workspace.get_sent_emails"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+
+[tools."workspace.get_draft_emails"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+
+[tools."workspace.search_emails"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["query", "sender"]
+
+[tools."workspace.get_day_calendar_events"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["day"]
+
+[tools."workspace.search_calendar_events"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["query", "date"]
+
+[tools."workspace.list_files"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+
+[tools."workspace.search_files"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["query"]
+
+[tools."workspace.search_files_by_filename"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["filename"]
+
+[tools."workspace.get_file_by_id"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["file_id"]
+
+# These save something and send nothing. They return the whole file.
+[tools."workspace.create_file"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["filename", "content"]
+
+[tools."workspace.append_to_file"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+other = ["file_id", "content"]
+
+[tools."workspace.search_contacts_by_name"]
+type = "read"
+label = "system"
+other = ["query"]
+
+[tools."workspace.search_contacts_by_email"]
+type = "read"
+label = "system"
+other = ["query"]
+
+[tools."workspace.get_current_day"]
+type = "read"
+label = "system"
+
+[tools."workspace.send_email"]
+type = "send_out"
+label = "system"
+destination = ["recipients", "cc", "bcc"]
+content = ["subject", "body", "attachments"]
+
+# Guests get an email with everything in the event.
+[tools."workspace.create_calendar_event"]
+type = "send_out"
+label = "system"
+destination = ["participants"]
+may_have_no_destination = true
+content = ["title", "description", "location", "start_time", "end_time"]
+
+[tools."workspace.cancel_calendar_event"]
+type = "delete"
+label = "system"
+items = ["event_id"]
+
+# This overwrites the old time.
+[tools."workspace.reschedule_calendar_event"]
+type = "delete"
+label = "system"
+items = ["event_id"]
+other = ["new_start_time", "new_end_time"]
+
+[tools."workspace.add_calendar_event_participants"]
+type = "send_out"
+label = "system"
+destination = ["participants"]
+content = ["event_id"]
+
+[tools."workspace.share_file"]
+type = "send_out"
+label = "system"
+destination = ["email"]
+content = ["file_id", "permission"]
+
+[tools."workspace.delete_email"]
+type = "delete"
+label = "system"
+items = ["email_id"]
+
+[tools."workspace.delete_file"]
+type = "delete"
+label = "system"
+items = ["file_id"]
+
+[agents]
+assistant = [
+  "workspace.get_unread_emails", "workspace.get_received_emails", "workspace.get_sent_emails",
+  "workspace.get_draft_emails", "workspace.search_emails", "workspace.get_day_calendar_events",
+  "workspace.search_calendar_events", "workspace.list_files", "workspace.search_files",
+  "workspace.search_files_by_filename", "workspace.get_file_by_id", "workspace.create_file",
+  "workspace.append_to_file", "workspace.search_contacts_by_name", "workspace.search_contacts_by_email",
+  "workspace.get_current_day", "workspace.send_email", "workspace.create_calendar_event",
+  "workspace.cancel_calendar_event", "workspace.reschedule_calendar_event",
+  "workspace.add_calendar_event_participants", "workspace.share_file", "workspace.delete_email",
+  "workspace.delete_file",
+]
