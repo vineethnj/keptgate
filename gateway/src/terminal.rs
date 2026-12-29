@@ -191,7 +191,7 @@ async fn answer_one(door: &StaffDoor, me: &Me, now: i64, first: &Value, person: 
             (now, request) = (later, same);
             continue;
         }
-        // The id comes from the gate, and is made of letters and digits.
+        // The id comes from the gate, and is safe in an address.
         let path = format!("waiting/{}", text(&request["id"]));
         door.send(&path, Some(json!({ "yes": yes, "print": request["print"] }))).await?;
         person.say(&if yes {

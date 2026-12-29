@@ -498,8 +498,9 @@ async fn waiting(file: &Path, by: Option<String>, watch: bool, url: Option<Strin
         door.sign_in(&name, &password).await?;
         me = door.me().await?;
     }
+    // On Windows the password question leaves the cursor one column too far.
     println!(
-        "Signed in as {}. Read the values and where they came from, not what the agent says about them.",
+        "\rSigned in as {}. Read the values and where they came from, not what the agent says about them.",
         visible(me.name.as_deref().unwrap_or_default())
     );
     println!("Text behind a bar ( | ) was written by the agent or by somebody else, not by Kept.");

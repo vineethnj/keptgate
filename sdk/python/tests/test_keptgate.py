@@ -4,6 +4,8 @@ import asyncio
 import http.server
 import json
 import os
+import re
+import select
 import socket
 import subprocess
 import sys
@@ -222,6 +224,49 @@ class StartsTheGate(unittest.TestCase):
         """)
         done = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True, timeout=60, start_new_session=True)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "paid"), done.stderr)
+
+    @unittest.skipIf(os.name == "nt", "Python has no such terminal on Windows")
+    def test_a_person_answers_in_a_real_terminal(self) -> None:
+        import pty
+
+        paid: list = []
+        with Kept.start(self.settings, agent="payer", program=PROGRAM) as kept:
+            pay = kept.tool("bank.pay")(lambda account, amount: paid.append(amount))
+            with self.assertRaises(NeedsPerson):
+                pay("501003", 5000)
+            added = [PROGRAM, "--config", str(self.settings), "staff", "add", "Asha"]
+            password = subprocess.run(added, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+            person, terminal = pty.fork()
+            if person == 0:
+                os.execv(PROGRAM, [PROGRAM, "--config", str(self.settings), "waiting"])
+            self.addCleanup(os.close, terminal)
+            screen = ""
+
+            def until(words: str) -> None:
+                nonlocal screen
+                while words not in screen:
+                    if not select.select([terminal], [], [], 20)[0]:
+                        self.fail(f"never saw {words!r}: {screen}")
+                    screen += os.read(terminal, 65536).decode("utf-8", "replace")
+
+            def enter(text: str) -> None:
+                time.sleep(0.3)  # Nobody types before the question is there.
+                os.write(terminal, f"{text}\n".encode())
+
+            until("Your name:")
+            enter("Asha")
+            until("Your password:")
+            enter(password)
+            until("press Enter to leave it:")
+            self.assertNotIn(password, screen)
+            enter("yes")
+            until("That is not one of the answers.")
+            enter(re.findall(r'Type "(yes \d{3})"', screen)[-1])
+            until("You said yes.")
+            until("Nothing is waiting.")
+            self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(person, 0)[1]), 0)
+            pay("501003", 5000)
+        self.assertEqual(paid, [5000])
 
     def test_a_crash_does_not_leave_the_gate_behind(self) -> None:
         crash = textwrap.dedent(f"""
