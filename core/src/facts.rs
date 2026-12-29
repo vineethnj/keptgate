@@ -169,6 +169,8 @@ pub struct Facts {
     pub task_read_private: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_read_other_customers: Option<bool>,
+    /// It sends or opens up something that the gate cannot look into, such as a file named by its number.
+    pub unseen_content: bool,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
@@ -209,6 +211,7 @@ impl Facts {
         put("only_this_customers_data", self.only_this_customers_data.map(|v| json!(v)));
         put("task_read_private", self.task_read_private.map(|v| json!(v)));
         put("task_read_other_customers", self.task_read_other_customers.map(|v| json!(v)));
+        put("unseen_content", Some(json!(self.unseen_content)));
         serde_json::Value::Object(all)
     }
 }

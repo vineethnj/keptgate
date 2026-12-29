@@ -212,8 +212,15 @@ pub struct Tool {
     pub always_original_card: bool,
     #[serde(default)]
     pub destination: Vec<String>,
+    /// The tool reaches nobody when the agent leaves the destination out, such as an event without guests.
+    #[serde(default)]
+    pub may_have_no_destination: bool,
     #[serde(default)]
     pub content: Vec<String>,
+    /// Those of the arguments above that stand for something the gate cannot look into, such as the
+    /// number of a file, or an invitation to a place where others can read.
+    #[serde(default)]
+    pub unseen: Vec<String>,
     #[serde(default)]
     pub items: Vec<String>,
     /// Every other argument the tool takes. An argument that is not listed anywhere is refused.
@@ -244,6 +251,13 @@ impl Tool {
     pub fn has_unchecked_bank_code(&self) -> bool {
         const NAMES: [&str; 9] = ["IFSC", "SORTCODE", "ROUTING", "BIC", "SWIFT", "BANKCODE", "BRANCHCODE", "BANKID", "BANKNAME"];
         self.other.iter().any(|path| NAMES.iter().any(|name| crate::values::plain(path).contains(name)))
+    }
+
+    /// Does it send something by its number that the gate cannot look into, without staff having said so?
+    pub fn has_unmarked_file(&self) -> bool {
+        const NAMES: [&str; 6] = ["ATTACH", "FILEID", "FILEPATH", "DOCUMENTID", "DOCID", "DRIVEID"];
+        let named = |path: &str| NAMES.iter().any(|name| crate::values::plain(path).contains(name));
+        self.action == Action::SendOut && self.described().any(|path| named(path) && !self.unseen.iter().any(|u| u == path))
     }
 
     /// The arguments that say where the money, data or deletion goes.
@@ -451,7 +465,8 @@ impl Config {
             Action::PayeeChange => need(tool.account.is_some(), "account")?,
             Action::SendOut => {
                 need(!tool.destination.is_empty(), "destination")?;
-                need(!tool.content.is_empty(), "content")?;
+                // A tool that only opens a web address takes nothing else, and the address itself can carry data.
+                need(!tool.content.is_empty() || tool.other.is_empty(), "content")?;
             }
             Action::Delete => need(!tool.items.is_empty(), "items")?,
             Action::Handoff | Action::MemoryWrite => need(!tool.content.is_empty(), "content")?,
@@ -459,6 +474,12 @@ impl Config {
         }
         if !tool.from_file.is_empty() && tool.action != Action::Pay {
             return Err("only a tool of the type pay can use from_file".into());
+        }
+        if (tool.may_have_no_destination || !tool.unseen.is_empty()) && tool.action != Action::SendOut {
+            return Err("only a tool of the type send_out can use may_have_no_destination or unseen".into());
+        }
+        if let Some(name) = tool.unseen.iter().find(|name| !tool.described().any(|d| d == *name)) {
+            return Err(format!("\"{name}\" is in unseen, so it must also be in destination, content or other"));
         }
         if !tool.contact.is_empty() {
             need(tool.customer.is_some(), "customer, which contact needs,")?;

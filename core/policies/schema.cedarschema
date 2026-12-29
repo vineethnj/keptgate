@@ -40,6 +40,7 @@ namespace Kept {
     only_this_customers_data?: Bool,
     task_read_private?: Bool,
     task_read_other_customers?: Bool,
+    unseen_content: Bool,
   };
 
   action read, pay, refund, payee_change, send_out, delete, handoff, memory_write, unapproved

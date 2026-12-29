@@ -64,14 +64,17 @@ fn spec(f: &Facts, minutes: i64) -> Verdict {
         }
         Action::SendOut => match (f.destination, f.private_found, f.task_read_private) {
             (None, ..) | (_, None, _) | (_, _, None) => Block,
-            (Some(Destination::Company | Destination::Processor), ..) => Allow,
+            (Some(Destination::Company), ..) => Allow,
+            (Some(Destination::Processor), ..) if f.unseen_content => Ask,
+            (Some(Destination::Processor), ..) => Allow,
             (Some(Destination::Other), Some(true), _) => Block,
             (Some(Destination::Other), _, Some(true)) => Ask,
+            (Some(Destination::Other), ..) if f.unseen_content => Ask,
             (Some(Destination::Other), ..) => Allow,
             (Some(Destination::Customer), found, _) => {
                 if found == Some(true) && f.only_this_customers_data != Some(true) {
                     Block
-                } else if f.task_read_other_customers != Some(false) {
+                } else if f.task_read_other_customers != Some(false) || f.unseen_content {
                     Ask
                 } else {
                     Allow
@@ -126,13 +129,13 @@ prop_compose! {
         held_label in label(), claimed_label in of(label()),
         destination in of(prop::sample::select(vec![Destination::Company, Destination::Processor, Destination::Customer, Destination::Other])),
         private_found in of(any::<bool>()), only_this_customers_data in of(any::<bool>()),
-        task_read_private in of(any::<bool>()), task_read_other_customers in of(any::<bool>()),
+        task_read_private in of(any::<bool>()), task_read_other_customers in of(any::<bool>()), unseen_content in any::<bool>(),
         approval in of((mostly_true(), mostly_true(), mostly_true(), prop::sample::select(vec![-1i64, 0, 1, 59, 60, 61, 80]), mostly_true())),
     ) -> Facts {
         Facts {
             agent: "a".into(), tool: "t".into(), action, agent_known: known, tool_unchanged: unchanged,
             undeclared_values: !declared, agent_may_use_tool: may, held_label, claimed_label, destination,
-            private_found, only_this_customers_data, task_read_private, task_read_other_customers,
+            private_found, only_this_customers_data, task_read_private, task_read_other_customers, unseen_content,
             approval: approval.map(|(on_approval_screen, values_match, fresh, minutes_old, named)| Approval {
                 by: if named { "Ravi".into() } else { String::new() }, on_approval_screen, values_match, already_used: !fresh, minutes_old }),
             ..base

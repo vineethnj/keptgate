@@ -155,6 +155,8 @@ fn gaps(engine: &Engine, promise: Promise) -> Vec<String> {
                 "Customer data is read inside the agent's own program, and the gate knows only what that program reports.",
             );
             need(c.private_fields_are_listed, "Staff have not confirmed that every private field is listed.");
+            let files = connected.iter().filter_map(|name| config.tools.get(*name)).any(|t| t.has_unmarked_file());
+            need(!files, "A tool can send a file that the gate cannot look into. List that argument in unseen.");
             need(
                 c.no_tool_sends_data_as_a_side_effect,
                 "Staff have not confirmed that no tool sends data as a side effect, such as a calendar invitation.",
