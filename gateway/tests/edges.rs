@@ -203,6 +203,17 @@ async fn the_waiting_screen_shows_exact_and_current_values() {
     assert_eq!(request["args"]["amount"], "9007199254740993");
     assert_eq!(request["facts"]["sent_last_24h"], 100_000, "the payment made in the meantime is counted");
     assert!(request.get("target").is_none());
+
+    // The screens go by the settings, whatever a tool calls its arguments.
+    let renamed = company::SETTINGS.replacen("account = \"account\"\namount = \"amount\"", "account = \"to\"\namount = \"total\"", 1);
+    assert_ne!(renamed, company::SETTINGS);
+    let engine = Arc::new(company::open(&company, &renamed, &MovableClock::default(), None).unwrap());
+    let done = call(&engine, "payments_agent", "bank.pay", json!({ "to": "50100311742071", "total": 300_000 })).await;
+    assert!(done.waiting.is_some());
+    let request = engine.waiting().unwrap().remove(0).request;
+    assert_eq!(request["roles"], json!({ "account": "to", "amount": "total" }));
+    let targets: Vec<_> = request["targets"].as_array().unwrap().iter().map(|t| (t["path"].as_str(), t["value"].as_str())).collect();
+    assert_eq!(targets, [(Some("to"), Some("50100311742071")), (Some("total"), Some("300000"))]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
