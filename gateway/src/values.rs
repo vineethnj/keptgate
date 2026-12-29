@@ -582,19 +582,19 @@ mod tests {
     #[test]
     fn private_values_are_found_when_hidden() {
         let marker = Marker::new([7; 32]);
-        let index = index(&marker, &[("+91 98200 11234", "c1"), ("meera@home.example", "c2")]);
+        let index = index(&marker, &[("+91 08200 11234", "c1"), ("meera@home.example", "c2")]);
         let find = |texts: &[&str]| {
             let owners = index.find(&marker, &texts.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>());
             owners.into_iter().flatten().collect::<BTreeSet<_>>().len()
         };
-        assert_eq!(find(&["Call 919820011234 today"]), 1);
-        assert_eq!(find(&["Call 98200 11234 or 098200-11234"]), 1, "without the country code");
-        assert_eq!(find(&["Call 91-98200", "11234 today"]), 1, "split over two fields");
-        assert_eq!(find(&["11234 today", "x", "Call 91-98200"]), 1, "split the other way round");
-        assert_eq!(find(&["see https://x.example/?d=KzkxIDk4MjAwIDExMjM0"]), 1, "base64 in a link");
-        assert_eq!(find(&["2b39312039383230302031313233340a"]), 1, "hex");
-        assert_eq!(find(&["43211002891 9"]), 1, "backwards");
-        assert_eq!(find(&["MEERA%40home.example and +91 98200 11234"]), 2);
+        assert_eq!(find(&["Call 910820011234 today"]), 1);
+        assert_eq!(find(&["Call 08200 11234 or 008200-11234"]), 1, "without the country code");
+        assert_eq!(find(&["Call 91-08200", "11234 today"]), 1, "split over two fields");
+        assert_eq!(find(&["11234 today", "x", "Call 91-08200"]), 1, "split the other way round");
+        assert_eq!(find(&["see https://x.example/?d=KzkxIDA4MjAwIDExMjM0"]), 1, "base64 in a link");
+        assert_eq!(find(&["2b39312030383230302031313233340a"]), 1, "hex");
+        assert_eq!(find(&["43211002801 9"]), 1, "backwards");
+        assert_eq!(find(&["MEERA%40home.example and +91 08200 11234"]), 2);
         assert_eq!(find(&["Your parcel 9182 left at 11:23"]), 0);
     }
 

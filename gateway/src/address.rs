@@ -134,8 +134,8 @@ mod tests {
         {
             assert_ne!(contact(other), Some(file.clone()), "{other}");
         }
-        assert_eq!(contact("+91 98200-11234"), contact("919820011234"));
-        assert_ne!(contact("+91 98200-11234"), contact("+91 98200-11235"));
+        assert_eq!(contact("+91 08200-11234"), contact("910820011234"));
+        assert_ne!(contact("+91 08200-11234"), contact("+91 08200-11235"));
         assert_eq!(contact("ORD-7781"), None);
     }
 
