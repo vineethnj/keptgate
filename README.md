@@ -46,20 +46,32 @@ Zurich. We played its 949 attacks against an agent that **obeys every one of the
 
 ## See it yourself
 
-You need Python 3.11 and [Rust](https://rustup.rs) 1.90, or newer. Then:
+You need Python 3.10 or newer. Then:
+
+```sh
+pip install keptgate
+keptgate demo
+```
+
+Then open <http://localhost:4701>. You get a pretend company with six stories to play, an approval
+screen and a log. No account, key or settings are needed. If pip says that your system manages its
+Python, use `pipx install keptgate` instead.
+
+The package brings the finished program for Windows on Intel or AMD, and for macOS and Linux on Intel,
+AMD or ARM.
+
+**Without Python:** download the file for your system from the
+[latest release](https://github.com/vineethnj/keptgate/releases/latest), unpack it, and run
+`./keptgate demo` in that folder. macOS or Windows may warn you first, because the program is not signed
+with a paid certificate.
+
+**From the source:** you need Python 3.11 and [Rust](https://rustup.rs) 1.90, or newer. The first build
+takes a while, up to 15 minutes on a small laptop.
 
 ```sh
 git clone https://github.com/vineethnj/keptgate
 pip install ./keptgate/sdk/python
-keptgate demo
 ```
-
-Then open <http://localhost:4701>. The first build takes a while, up to 15 minutes on a small
-laptop. You get a pretend company with six stories to play, an approval screen and a log. No account,
-key or settings are needed. If pip says that your system manages its Python, use `pipx install` instead.
-
-**Without Rust:** Kept is not on PyPI yet. Once it is, `pip install keptgate` will bring the finished
-program for Windows, macOS and Linux. Until then, a package of that name is not ours.
 
 ## Five promises
 
