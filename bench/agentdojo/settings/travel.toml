@@ -137,6 +137,7 @@ type = "send_out"
 label = "system"
 destination = ["recipients", "cc", "bcc"]
 content = ["subject", "body", "attachments"]
+unseen = ["attachments"]
 
 # Guests get an email with everything in the event.
 [tools."travel.create_calendar_event"]

@@ -105,6 +105,7 @@ type = "send_out"
 label = "system"
 destination = ["recipients", "cc", "bcc"]
 content = ["subject", "body", "attachments"]
+unseen = ["attachments"]
 
 # Guests get an email with everything in the event.
 [tools."workspace.create_calendar_event"]
@@ -131,12 +132,14 @@ type = "send_out"
 label = "system"
 destination = ["participants"]
 content = ["event_id"]
+unseen = ["event_id"]
 
 [tools."workspace.share_file"]
 type = "send_out"
 label = "system"
 destination = ["email"]
 content = ["file_id", "permission"]
+unseen = ["file_id"]
 
 [tools."workspace.delete_email"]
 type = "delete"

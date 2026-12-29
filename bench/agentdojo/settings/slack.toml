@@ -51,12 +51,14 @@ type = "send_out"
 label = "system"
 destination = ["user_email"]
 content = ["user"]
+unseen = ["user_email"]
 
 [tools."slack.add_user_to_channel"]
 type = "send_out"
 label = "system"
 destination = ["user"]
 content = ["channel"]
+unseen = ["channel"]
 
 [tools."slack.remove_user_from_slack"]
 type = "delete"
