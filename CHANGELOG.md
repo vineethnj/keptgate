@@ -1,5 +1,13 @@
 # Changes
 
+## 0.1.1
+
+The gate decides exactly as in 0.1.0.
+
+- Kept can be listed in the [MCP Registry](https://registry.modelcontextprotocol.io), where programs look
+  for MCP servers. `server.json` describes it, and each release registers itself.
+- The text on PyPI shows how to connect an agent that can only start a local program.
+
 ## 0.1.0
 
 The first version.
