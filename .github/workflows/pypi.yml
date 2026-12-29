@@ -1,0 +1,38 @@
+# When a person publishes a release, this sends its pip packages to PyPI. No password or key is stored
+# anywhere: PyPI trusts this file in this repository, and the environment "pypi", and nothing else.
+name: PyPI
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/keptgate/
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    steps:
+      # Somebody could swap a file in a release by hand. Then its proof is missing, and nothing is sent.
+      - name: Take the packages from the release, and check that our own build made them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.whl' --pattern SHA256SUMS --dir release
+          cd release
+          sha256sum --check --strict --ignore-missing SHA256SUMS
+          test "$(ls -- *.whl | wc -l)" -eq 5
+          for package in *.whl; do
+            gh attestation verify "$package" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+          done
+          mkdir ../dist && mv -- *.whl ../dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
