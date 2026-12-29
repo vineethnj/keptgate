@@ -1,0 +1,75 @@
+# A tag such as v0.1.0 builds the program for each system and puts it in a draft release.
+# A person reads the draft and publishes it.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag and the version agree
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add ${{ matrix.target }}
+      # No cache here: a release is built from the source alone.
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked --package keptgate --bin keptgate --target ${{ matrix.target }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Pack
+        run: |
+          name="keptgate-${GITHUB_REF_NAME#v}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          cp LICENSE README.md CHANGELOG.md "dist/$name/"
+          python tools/notices.py > "dist/$name/THIRD-PARTY.txt"
+          cp target/${{ matrix.target }}/release/keptgate* "dist/$name/" 2>/dev/null || true
+          rm -f "dist/$name/"*.d "dist/$name/"*.pdb
+          ls "dist/$name/" | grep -qE '^keptgate(\.exe)?$'
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then 7z a "$name.zip" "$name"; else tar -czf "$name.tar.gz" "$name"; fi
+          rm -r "$name"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+          path: dist
+      - run: cd dist && sha256sum -- * > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "Kept ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md."
+        env:
+          GH_TOKEN: ${{ github.token }}

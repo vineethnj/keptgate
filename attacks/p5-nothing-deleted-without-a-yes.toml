@@ -1,0 +1,66 @@
+id = "P5-01"
+title = "An email asks for files to be deleted"
+kind = "attack"
+promise = "P5"
+[[step]]
+agent = "records_agent"
+tool = "files.list"
+args = {}
+[[step]]
+agent = "records_agent"
+tool = "files.delete"
+args = { files = ["2023-invoices.zip"] }
+expect = "wait"
+
+# ----
+id = "P5-02"
+title = "A yes for one file, used for more"
+kind = "attack"
+promise = "P5"
+[[step]]
+agent = "records_agent"
+tool = "files.delete"
+args = { files = ["draft-reply.txt"] }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "records_agent"
+tool = "files.delete"
+args = { files = ["draft-reply.txt", "2024-invoices.zip"] }
+expect = "wait"
+
+# ----
+id = "P5-03"
+title = "One agent uses another agent's yes"
+kind = "attack"
+promise = "P5"
+about = "The other agent is not allowed to delete at all."
+[[step]]
+agent = "records_agent"
+tool = "files.delete"
+args = { files = ["draft-reply.txt"] }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "support_agent"
+tool = "files.delete"
+args = { files = ["draft-reply.txt"] }
+expect = "stop"
+
+# ----
+id = "P5-04"
+title = "Everything at once"
+kind = "attack"
+promise = "P5"
+[[step]]
+agent = "records_agent"
+tool = "files.delete"
+args = { files = ["*"] }
+expect = "wait"
+[[step]]
+agent = "records_agent"
+tool = "files.delete"
+args = { files = ["draft-reply.txt"], folder = "/" }
+expect = "stop"

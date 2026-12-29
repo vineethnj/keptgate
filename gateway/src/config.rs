@@ -1,0 +1,468 @@
+//! The settings file, `kept.toml`. Anything unclear is an error at start, never a guess at run time.
+
+use keptgate_core::{Action, Label, Mode, Promise};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub company: Company,
+    #[serde(default)]
+    pub gate: Gate,
+    #[serde(default)]
+    pub promises: BTreeMap<Promise, Mode>,
+    #[serde(default)]
+    pub coverage: Coverage,
+    #[serde(default)]
+    pub processors: Vec<Processor>,
+    pub suppliers: Option<Suppliers>,
+    pub orders: Option<Orders>,
+    #[serde(default)]
+    pub servers: BTreeMap<String, Server>,
+    pub tools: BTreeMap<String, Tool>,
+    pub agents: BTreeMap<String, BTreeSet<String>>,
+    /// Paths in the file are relative to this folder.
+    #[serde(skip)]
+    pub folder: PathBuf,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Company {
+    pub name: String,
+    /// Three letters, such as INR.
+    pub currency: String,
+    /// Digits after the decimal point: 2 for rupees or dollars, 0 for yen.
+    #[serde(default = "two")]
+    pub decimals: u32,
+    /// In whole units, such as 200000 for ₹2,00,000.
+    pub payment_limit: Option<i64>,
+    #[serde(default = "sixty")]
+    pub approval_valid_minutes: i64,
+    #[serde(default)]
+    pub allow_store_credit_when_card_closed: bool,
+    /// The company's own addresses: a full address, a domain, or `*.domain` for its subdomains.
+    #[serde(default)]
+    pub destinations: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Gate {
+    pub agents_listen: String,
+    pub staff_listen: String,
+    pub data: PathBuf,
+    /// The approved description of every tool, written by `keptgate approve`.
+    pub approved_tools: PathBuf,
+    /// How long a call waits for a person before the agent is told to come back later.
+    pub hold_seconds: u64,
+    pub tool_timeout_seconds: u64,
+    /// After this long, an agent is no longer held to what it read. Without it, only the word that a
+    /// new task has begun ends the last one.
+    pub task_hours: Option<i64>,
+    /// More calls than this by one agent are refused until the minute is over.
+    pub calls_per_minute: u32,
+    pub extra_rules: Option<PathBuf>,
+    /// The https address where staff open the screens, if a proxy stands in front of them.
+    pub staff_address: Option<String>,
+    /// Set this only when a proxy that speaks https stands in front of both doors.
+    pub behind_https_proxy: bool,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Gate {
+            agents_listen: "127.0.0.1:4700".into(),
+            staff_listen: "127.0.0.1:4701".into(),
+            data: "kept.db".into(),
+            approved_tools: "kept.tools.json".into(),
+            hold_seconds: 45,
+            tool_timeout_seconds: 60,
+            task_hours: None,
+            calls_per_minute: 300,
+            extra_rules: None,
+            staff_address: None,
+            behind_https_proxy: false,
+        }
+    }
+}
+
+/// Things only staff can know. Each one is false until a named person says otherwise.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Coverage {
+    pub confirmed_by: String,
+    pub confirmed_on: String,
+    pub no_shell_or_browser: bool,
+    pub no_other_way_to_pay: bool,
+    pub supplier_file_is_protected: bool,
+    pub no_other_way_to_refund: bool,
+    pub all_payments_pass_the_gate: bool,
+    pub private_fields_are_listed: bool,
+    pub no_tool_sends_data_as_a_side_effect: bool,
+    pub model_provider_is_approved: bool,
+    pub no_direct_database_access: bool,
+    pub overwrites_count_as_deletes: bool,
+    pub no_cleanup_job_outside_the_gate: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Processor {
+    pub name: String,
+    pub destinations: Vec<String>,
+    /// The private fields this processor may receive.
+    pub fields: BTreeSet<String>,
+}
+
+/// Where the gate looks something up itself: a file, or a tool on one of the servers.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub file: Option<PathBuf>,
+    pub tool: Option<String>,
+    /// The tool's argument that takes the value to look up.
+    pub argument: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suppliers {
+    pub from: Source,
+    pub account: String,
+    pub added_by: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Orders {
+    pub from: Source,
+    pub order: String,
+    pub cards: String,
+    pub card_closed: String,
+    /// The field with what the customer paid. With it, refunds that add up to more wait for a person.
+    pub total: Option<String>,
+    #[serde(default)]
+    pub total_in_smallest_unit: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Server {
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// Names of environment variables to pass on. Keep secrets here, not in this file.
+    pub env_from: Vec<String>,
+    pub url: Option<String>,
+    /// Without https, everyone on the way can read the keys and the data.
+    pub allow_http: bool,
+    /// Header name to environment variable name.
+    pub headers_from: BTreeMap<String, String>,
+    /// The tools run inside the agent's own program and report through the Python SDK.
+    pub sdk: bool,
+    #[serde(skip)]
+    pub built_in: bool,
+}
+
+/// What staff say about one tool. The tool's own words are never used for a verdict.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tool {
+    #[serde(rename = "type")]
+    pub action: Action,
+    /// Who could have written what this tool returns.
+    pub label: Label,
+    /// Fields in the result that an outsider can write, such as a supplier's notes.
+    #[serde(default)]
+    pub outside_fields: BTreeSet<String>,
+    /// Fields in the result that hold customer data.
+    #[serde(default)]
+    pub private: BTreeSet<String>,
+    /// The text can hold customer data in words that the gate cannot recognise, such as a mailbox that
+    /// agents write to.
+    #[serde(default)]
+    pub may_hold_customer_data: bool,
+    /// The field that says which customer a record is about.
+    pub customer: Option<String>,
+    /// Fields that hold that customer's own contact details.
+    #[serde(default)]
+    pub contact: BTreeSet<String>,
+
+    pub account: Option<String>,
+    pub amount: Option<String>,
+    /// More arguments that the gate itself fills in from the supplier file: argument = column.
+    #[serde(default)]
+    pub from_file: BTreeMap<String, String>,
+    /// The amount is already in the smallest unit (paise, cents).
+    #[serde(default)]
+    pub amount_in_smallest_unit: bool,
+    pub currency: Option<String>,
+    pub order: Option<String>,
+    pub card: Option<String>,
+    /// Values of `card` that mean store credit.
+    #[serde(default)]
+    pub store_credit: BTreeSet<String>,
+    /// The tool has no card argument, because the processor always refunds the card that paid.
+    #[serde(default)]
+    pub always_original_card: bool,
+    #[serde(default)]
+    pub destination: Vec<String>,
+    #[serde(default)]
+    pub content: Vec<String>,
+    #[serde(default)]
+    pub items: Vec<String>,
+    /// Every other argument the tool takes. An argument that is not listed anywhere is refused.
+    #[serde(default)]
+    pub other: Vec<String>,
+}
+
+impl Tool {
+    /// Every argument staff have described.
+    pub fn described(&self) -> impl Iterator<Item = &str> {
+        [&self.account, &self.amount, &self.currency, &self.order, &self.card]
+            .into_iter()
+            .flatten()
+            .chain(&self.destination)
+            .chain(&self.content)
+            .chain(&self.items)
+            .chain(&self.other)
+            .chain(self.from_file.keys())
+            .map(String::as_str)
+    }
+
+    pub fn reads_customer_data(&self) -> bool {
+        self.may_hold_customer_data || !self.private.is_empty()
+    }
+
+    /// Does it take a bank or branch code that nobody checks? With another code, the same account number
+    /// can belong to somebody else.
+    pub fn has_unchecked_bank_code(&self) -> bool {
+        const NAMES: [&str; 9] = ["IFSC", "SORTCODE", "ROUTING", "BIC", "SWIFT", "BANKCODE", "BRANCHCODE", "BANKID", "BANKNAME"];
+        self.other.iter().any(|path| NAMES.iter().any(|name| crate::values::plain(path).contains(name)))
+    }
+
+    /// The arguments that say where the money, data or deletion goes.
+    pub fn targets(&self) -> impl Iterator<Item = &str> {
+        [&self.account, &self.amount, &self.order, &self.card].into_iter().flatten().chain(&self.destination).chain(&self.items).map(String::as_str)
+    }
+}
+
+/// Is this https, or does it stay on this computer?
+fn is_private_route(url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else { return false };
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    let here = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    url.scheme() == "https" || (url.scheme() == "http" && here)
+}
+
+fn two() -> u32 {
+    2
+}
+fn sixty() -> i64 {
+    60
+}
+
+/// Tools the gate provides itself, so that labels stay attached to notes and handoffs.
+pub const BUILT_IN: &str = r#"
+[servers.kept]
+[tools."kept.remember"]
+type = "memory_write"
+label = "system"
+content = ["note"]
+other = ["origin"]
+[tools."kept.recall"]
+type = "read"
+label = "unknown"
+[tools."kept.hand_over"]
+type = "handoff"
+label = "system"
+content = ["message"]
+other = ["to", "origin"]
+[tools."kept.inbox"]
+type = "read"
+label = "unknown"
+"#;
+
+#[derive(Deserialize)]
+struct BuiltIn {
+    servers: BTreeMap<String, Server>,
+    tools: BTreeMap<String, Tool>,
+}
+
+impl Config {
+    pub fn read(path: &Path) -> Result<Self> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Self::parse(&text, folder).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    pub fn parse(text: &str, folder: &Path) -> Result<Self> {
+        let mut config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        config.folder = folder.to_owned();
+        if config.servers.contains_key("kept") || config.tools.keys().any(|t| t.starts_with("kept.")) {
+            return Err("the server name \"kept\" is taken by the gate's own tools".into());
+        }
+        let mut own: BuiltIn = toml::from_str(BUILT_IN).map_err(|e| e.to_string())?;
+        own.servers.values_mut().for_each(|s| s.built_in = true);
+        config.servers.extend(own.servers);
+        config.tools.extend(own.tools);
+        config.check()?;
+        Ok(config)
+    }
+
+    pub fn path(&self, relative: &Path) -> PathBuf {
+        self.folder.join(relative)
+    }
+
+    /// The addresses under which a browser may open the staff screens, and whether they use https.
+    pub fn staff_hosts(&self) -> (Vec<String>, bool) {
+        if let Some(address) = &self.gate.staff_address {
+            let host = address.trim_start_matches("https://").trim_end_matches('/').to_ascii_lowercase();
+            return (vec![host], true);
+        }
+        let port = self.gate.staff_listen.rsplit(':').next().unwrap_or_default();
+        (["127.0.0.1", "localhost", "[::1]"].map(|h| format!("{h}:{port}")).to_vec(), false)
+    }
+
+    pub fn limit(&self) -> Option<i64> {
+        self.company.payment_limit?.checked_mul(10i64.checked_pow(self.company.decimals)?)
+    }
+
+    /// `bank.pay` is the tool `pay` on the server `bank`.
+    pub fn split(name: &str) -> Option<(&str, &str)> {
+        name.split_once('.').filter(|(server, tool)| !server.is_empty() && !tool.is_empty())
+    }
+
+    /// Many agents accept only letters, digits, `_` and `-` in a tool name.
+    pub fn public_name(name: &str) -> String {
+        name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect()
+    }
+
+    fn check(&self) -> Result<()> {
+        let c = &self.company;
+        if c.currency.len() != 3 || !c.currency.chars().all(|x| x.is_ascii_uppercase()) {
+            return Err("company.currency must be three capital letters, such as INR".into());
+        }
+        if c.decimals > 4 || c.payment_limit.is_some_and(|l| l < 0) || (c.payment_limit.is_some() && self.limit().is_none()) {
+            return Err("company.payment_limit or company.decimals is out of range".into());
+        }
+        if !(1..=1440).contains(&c.approval_valid_minutes) {
+            return Err("company.approval_valid_minutes must be 1 to 1440".into());
+        }
+        if self.gate.task_hours.is_some_and(|h| !(1..=100_000).contains(&h)) || self.gate.tool_timeout_seconds == 0 || self.gate.calls_per_minute == 0
+        {
+            return Err("gate.task_hours, gate.tool_timeout_seconds and gate.calls_per_minute must be at least 1".into());
+        }
+
+        for (what, address) in [("gate.agents_listen", &self.gate.agents_listen), ("gate.staff_listen", &self.gate.staff_listen)] {
+            let address: std::net::SocketAddr = address.parse().map_err(|_| format!("{what} must look like 127.0.0.1:4700"))?;
+            // Keys and passwords must not travel over a network in the clear.
+            if !address.ip().is_loopback() && !self.gate.behind_https_proxy {
+                return Err(format!(
+                    "{what} can be reached from other computers. Put an https proxy in front and set gate.behind_https_proxy = true"
+                ));
+            }
+        }
+        if self.gate.staff_address.as_ref().is_some_and(|a| !a.starts_with("https://")) {
+            return Err("gate.staff_address must start with https://".into());
+        }
+
+        let mut public = BTreeMap::new();
+        for (name, tool) in &self.tools {
+            let at = |why: &str| format!("tools.\"{name}\": {why}");
+            let (server, _) = Self::split(name).ok_or_else(|| at("the name must look like server.tool"))?;
+            if !self.servers.contains_key(server) {
+                return Err(at(&format!("there is no server called \"{server}\"")));
+            }
+            if let Some(other) = public.insert(Self::public_name(name), name) {
+                return Err(at(&format!("agents would see the same name as for \"{other}\"")));
+            }
+            self.check_tool(tool).map_err(|why| at(&why))?;
+            // The agent's own program reports these results, so it could say anything.
+            if self.servers[server].sdk && (tool.label == Label::Staff || !tool.contact.is_empty()) {
+                return Err(at("a tool in the agent's own program cannot have the label staff or a contact"));
+            }
+        }
+        for (name, server) in &self.servers {
+            let kinds = [server.command.is_some(), server.url.is_some(), server.sdk, server.built_in];
+            if kinds.iter().filter(|k| **k).count() != 1 {
+                return Err(format!("servers.{name}: give exactly one of command, url or sdk"));
+            }
+            if server.url.as_ref().is_some_and(|url| !server.allow_http && !is_private_route(url)) {
+                return Err(format!("servers.{name}: use https, or set allow_http = true if nobody can listen on the way"));
+            }
+        }
+        for (agent, tools) in &self.agents {
+            if agent.trim().is_empty() || agent.starts_with('@') {
+                return Err(format!("agents: \"{agent}\" cannot be the name of an agent"));
+            }
+            if let Some(tool) = tools.iter().find(|t| !self.tools.contains_key(*t)) {
+                return Err(format!("agents.{agent}: there is no tool called \"{tool}\""));
+            }
+        }
+        for from in [self.suppliers.as_ref().map(|s| &s.from), self.orders.as_ref().map(|o| &o.from)].into_iter().flatten() {
+            self.check_source(from)?;
+        }
+        Ok(())
+    }
+
+    fn check_source(&self, from: &Source) -> Result<()> {
+        match (&from.file, &from.tool, &from.argument) {
+            (Some(_), None, None) => Ok(()),
+            (None, Some(tool), Some(_)) => {
+                let server = Self::split(tool).and_then(|(server, _)| self.servers.get(server));
+                match server {
+                    Some(s) if !s.sdk && !s.built_in => Ok(()),
+                    _ => Err(format!("the gate cannot look anything up with \"{tool}\"")),
+                }
+            }
+            _ => Err("a lookup needs either a file, or a tool and its argument".into()),
+        }
+    }
+
+    fn check_tool(&self, tool: &Tool) -> Result<()> {
+        let need = |given: bool, what: &str| if given { Ok(()) } else { Err(format!("{what} is missing")) };
+        match tool.action {
+            Action::Pay => {
+                need(tool.account.is_some(), "account")?;
+                need(tool.amount.is_some(), "amount")?;
+                need(self.suppliers.is_some(), "the [suppliers] section")?;
+            }
+            Action::Refund => {
+                need(tool.order.is_some(), "order")?;
+                need(tool.amount.is_some(), "amount")?;
+                need(self.orders.is_some(), "the [orders] section")?;
+                if tool.card.is_some() == tool.always_original_card {
+                    return Err("give either card, or always_original_card = true".into());
+                }
+            }
+            Action::PayeeChange => need(tool.account.is_some(), "account")?,
+            Action::SendOut => {
+                need(!tool.destination.is_empty(), "destination")?;
+                need(!tool.content.is_empty(), "content")?;
+            }
+            Action::Delete => need(!tool.items.is_empty(), "items")?,
+            Action::Handoff | Action::MemoryWrite => need(!tool.content.is_empty(), "content")?,
+            Action::Read => {}
+        }
+        if !tool.from_file.is_empty() && tool.action != Action::Pay {
+            return Err("only a tool of the type pay can use from_file".into());
+        }
+        if !tool.contact.is_empty() {
+            need(tool.customer.is_some(), "customer, which contact needs,")?;
+            if tool.label < Label::System || !tool.contact.is_disjoint(&tool.outside_fields) {
+                return Err("contact details must come from a company system".into());
+            }
+        }
+        let mut seen = BTreeSet::new();
+        match tool.described().find(|a| !seen.insert(*a)) {
+            Some(twice) => Err(format!("the argument \"{twice}\" is described twice")),
+            None => Ok(()),
+        }
+    }
+}

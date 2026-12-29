@@ -1,0 +1,19 @@
+/target/
+__pycache__/
+*.pyc
+/dist/
+/sdk/python/dist/
+/THIRD-PARTY.txt
+
+# A gate's own files. They hold keys, fingerprints and a company's settings.
+kept.toml
+!/gateway/demo/kept.toml
+kept.db
+kept.db-*
+kept.tools.json
+.env
+
+# Notes and tools of one person, not part of the product.
+/.claude/
+/conversations/
+/demo/

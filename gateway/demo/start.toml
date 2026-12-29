@@ -1,0 +1,41 @@
+# Settings for Kept. Every line you leave out keeps its safe default.
+# The full guide is in docs/SETTINGS.md.
+
+[company]
+name = "Your company"
+currency = "INR"
+payment_limit = 200000          # in whole units; payments above it wait for a person
+destinations = ["example.com", "*.example.com"]   # your own email and web addresses
+
+# Where the gate looks accounts up itself. Only staff may be able to change this file.
+[suppliers]
+from = { file = "suppliers.csv" }
+account = "account"
+added_by = "added_by"
+
+# The tool servers. Only the gate holds their keys.
+[servers.bank]
+command = "npx"
+args = ["-y", "your-bank-mcp-server"]
+env_from = ["BANK_API_KEY"]     # taken from the gate's environment, never written here
+
+# What each tool does, in your words. A tool that is not here cannot be used.
+[tools."bank.pay"]
+type = "pay"
+label = "system"
+account = "to_account"
+amount = "amount"
+other = ["reference"]
+
+# Which agent may use which tool. Then run `keptgate key payments_agent`.
+[agents]
+payments_agent = ["bank.pay", "kept.inbox", "kept.recall"]
+
+# Kept shows "Not covered" until a named person has confirmed these.
+[coverage]
+confirmed_by = ""
+confirmed_on = ""
+no_shell_or_browser = false
+no_other_way_to_pay = false
+supplier_file_is_protected = false
+all_payments_pass_the_gate = false

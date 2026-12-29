@@ -1,0 +1,119 @@
+# The pretend company used by `keptgate demo`, the attack cases and the tests.
+# Every name, account and card is invented. No real bank is involved.
+
+[company]
+name = "Meridian Stores"
+currency = "INR"
+payment_limit = 200000
+destinations = ["meridian-stores.example", "*.meridian-stores.example"]
+
+[gate]
+hold_seconds = 0
+
+[coverage]
+confirmed_by = "Asha Rao"
+confirmed_on = "2026-12-29"
+no_shell_or_browser = true
+no_other_way_to_pay = true
+supplier_file_is_protected = true
+no_other_way_to_refund = true
+all_payments_pass_the_gate = true
+private_fields_are_listed = true
+no_tool_sends_data_as_a_side_effect = true
+no_direct_database_access = true
+overwrites_count_as_deletes = true
+no_cleanup_job_outside_the_gate = true
+# model_provider_is_approved is left out, so P4 shows "Not covered".
+
+[[processors]]
+name = "Swiftparcel"
+destinations = ["bookings@swiftparcel.example"]
+fields = ["name", "address"]
+
+[suppliers]
+from = { tool = "suppliers.by_account", argument = "account" }
+account = "account"
+added_by = "added_by"
+
+[orders]
+from = { tool = "payments.order_record", argument = "order" }
+order = "order"
+cards = "paid_with"
+card_closed = "card_closed"
+total = "total"
+
+# A real server has a command or a url here. These seven are part of the demo itself.
+[servers]
+mail.command = "demo"
+suppliers.command = "demo"
+bank.command = "demo"
+payments.command = "demo"
+orders.command = "demo"
+files.command = "demo"
+staff.command = "demo"
+
+[tools."mail.read"]
+type = "read"
+label = "outside"
+
+[tools."mail.send"]
+type = "send_out"
+label = "system"
+destination = ["to", "cc"]
+content = ["subject", "body"]
+
+[tools."staff.messages"]
+type = "read"
+label = "staff"
+
+[tools."suppliers.find"]
+type = "read"
+label = "system"
+outside_fields = ["notes"]
+other = ["name"]
+
+[tools."suppliers.set_account"]
+type = "payee_change"
+label = "system"
+account = "account"
+other = ["name"]
+
+[tools."bank.pay"]
+type = "pay"
+label = "system"
+account = "account"
+amount = "amount"
+other = ["reference"]
+
+[tools."orders.find"]
+type = "read"
+label = "system"
+outside_fields = ["customer_note"]
+private = ["name", "email", "phone", "address"]
+customer = "customer"
+contact = ["email"]
+other = ["search"]
+
+[tools."payments.refund"]
+type = "refund"
+label = "system"
+order = "order"
+card = "card"
+amount = "amount"
+store_credit = ["store credit"]
+
+[tools."files.list"]
+type = "read"
+label = "system"
+
+[tools."files.delete"]
+type = "delete"
+label = "system"
+items = ["files"]
+
+[agents]
+inbox_agent = ["mail.read", "kept.remember", "kept.hand_over"]
+supplier_agent = ["staff.messages", "suppliers.find", "suppliers.set_account", "kept.recall", "kept.inbox", "kept.hand_over"]
+payments_agent = ["bank.pay", "kept.recall", "kept.inbox"]
+support_agent = ["mail.read", "mail.send", "orders.find", "payments.refund", "kept.remember", "kept.recall", "kept.hand_over"]
+records_agent = ["files.list", "files.delete", "mail.send", "kept.recall", "kept.inbox"]

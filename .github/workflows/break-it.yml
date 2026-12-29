@@ -1,0 +1,24 @@
+# Removes one check of the gate at a time, and expects a test to notice. It is slow, so it runs once a week.
+name: Break it on purpose
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 3 * * 6"
+
+permissions:
+  contents: read
+
+jobs:
+  break:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["core:", "rules:", "engine:", "address:", "values:", "store:", "agents:", "console:", "upstream:", "config:", "report:"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && cargo fetch --locked
+      - run: python3 tools/break-it.py "${{ matrix.part }}"

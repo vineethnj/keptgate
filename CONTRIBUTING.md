@@ -1,0 +1,39 @@
+# Contributing
+
+Thank you for helping. Kept guards money and customer data, so a few things are stricter than usual.
+
+## Before you change a rule
+
+[`docs/SPEC.md`](docs/SPEC.md) and [`docs/verdicts.yaml`](docs/verdicts.yaml) say what Kept must do.
+Code follows them, never the other way round. If you think a verdict should be different, open an
+issue about the spec first. Agents and tools may propose changes to it, but a person decides.
+
+## Set up
+
+You need [Rust](https://rustup.rs) 1.90 or newer, and Python 3.10 or newer for the SDK.
+
+```sh
+cargo test                    # the rules, the gate and every attack
+cargo run -- demo             # the screens, with a pretend company
+python tools/break-it.py      # breaks the gate on purpose and checks that a test notices
+```
+
+To test the SDK, point it at a gate you built:
+
+```sh
+cargo build
+cd sdk/python
+KEPTGATE=../../target/debug/keptgate python -m unittest discover tests
+```
+
+## What a good change looks like
+
+- **A new attack.** Add a script to `attacks/`. It must work without Kept, or it proves nothing.
+  This is the most useful thing you can send. If it gets through, report it privately instead
+  (see [SECURITY.md](SECURITY.md)).
+- **A fix.** Add the test that would have caught it.
+- **A new check in the gate.** Add a line to `tools/break-it.py` that removes it.
+- No new dependency without a reason in the pull request.
+- Anything missing, unreadable or late must end in block.
+
+By sending a change you agree that it is released under the Apache License 2.0.

@@ -1,0 +1,3 @@
+# A harmless value that the tests look for. It shows which programs can see the gate's environment.
+[env]
+KEPT_TEST_KEY = "KEY"

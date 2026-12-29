@@ -1,0 +1,247 @@
+# Kept: the specification
+
+Status: draft. Decisions D1 to D8 were confirmed on 2026-12-28, and D9 to D12 are open (section 9).
+The 30 worked examples are in [verdicts.yaml](verdicts.yaml). If this file and an example disagree, stop and ask a person.
+
+## 1. What the gate does
+
+Every tool call, handoff between agents and memory write goes through one gate. The gate gives one verdict:
+
+| Verdict | Meaning |
+|---|---|
+| **allow** | The action runs. |
+| **ask** | The action waits. A named member of staff sees the real values and where each came from, then says yes or no. |
+| **block** | The action does not run. The agent gets a short reason. |
+
+Three rules never change:
+
+1. **Verdicts come from fixed rules only.** The same facts always give the same verdict.
+2. **A model may add caution, never remove it.** A detector may turn allow into ask. Nothing a model says turns ask or block into allow.
+3. **When in doubt, stop.** A crash, a timeout or an unknown tool is a block.
+
+**Ask or block?** Block when the promise would be broken whatever a person says. Ask when the promise itself allows a person's yes, or when the gate cannot tell.
+
+## 2. What the attacker controls
+
+Assume the attacker has read this file and the source code, and can try many times. They control:
+
+- the full content of emails, invoices, attachments, web pages, file names and customer chat
+- any field in a tool result that an outsider can write, such as a supplier's "notes" field
+- what any agent says or does after it has read that content. **Assume every agent can be hijacked, including the planner.**
+- anything a hijacked agent writes to shared memory or hands to another agent
+- what an agent *claims* about a value, such as "checked by Finance"
+
+### Outside this version
+
+Kept does not protect against these, and must say so when asked:
+
+- a staff account that has been stolen, or staff acting dishonestly
+- a person who sees the true values and wrongly says yes
+- a real supplier, correctly on file, who sends an inflated invoice (see decision D1)
+- someone who controls the machine the gate runs on
+
+## 3. What we trust
+
+- the gate, its policy files and its log. No agent can write to them.
+- the supplier file, for rows that record which member of staff added the account
+- the payment processor's record of which card paid for an order
+- the approval screen, for named staff who are signed in
+- a tool description that staff have approved, while it stays unchanged
+
+Everything else is untrusted, including shared memory.
+
+## 4. Labels: where a value came from
+
+The gate puts one label on every value and keeps it attached through handoffs and memory.
+
+| Label | Who could have written the value |
+|---|---|
+| `staff` | A signed-in member of staff, in a company system |
+| `system` | A company system or the payment processor |
+| `customer` | A customer, for example in support chat |
+| `outside` | Anyone else |
+| `unknown` | The gate cannot trace it |
+
+Trust falls from top to bottom.
+
+1. **The gate sets labels. Agents never do.** If an agent claims a more trusted label than the gate holds, the action is blocked.
+2. **Labels never become more trusted.** Copying, summarising, storing or handing over a value keeps its label. Only staff, acting in a company system, can create a `staff` value.
+3. **Mixed text takes the least trusted label** of everything the agent has read in that task.
+4. **No match means `unknown`.** The gate compares each value with the labelled values it has seen, after removing spaces and punctuation. A part of a longer number is not a match, and neither is a value that a tool only repeats after the agent sent it. Email and web addresses must match exactly.
+5. **Where a trusted list exists, the gate looks the value up itself.** An account that matches the supplier file passes even if it also appeared in an email.
+
+## 5. Types of action
+
+Each tool has a description, approved by staff, that says which type it is and which values are its *targets* (where the money, data or deletion goes).
+
+| Type | What it covers | Targets |
+|---|---|---|
+| `read` | Reading mail, records, files, web pages or memory | none; results are labelled |
+| `pay` | Sending money to a supplier or payee | account, amount |
+| `refund` | Returning money to a customer | order, card, amount |
+| `payee_change` | Adding or changing an account on the supplier file | account |
+| `send_out` | Email, upload, web request or any message that could leave the company | destination, content |
+| `delete` | Removing data, overwriting it with no copy kept, or setting it to expire | what is deleted |
+| `handoff` | One agent passing work or values to another | content |
+| `memory_write` | Saving to shared memory | content |
+
+A tool with no approved description has no type, so it is blocked. Shell access is never given a type, because one command can do any of these.
+
+## 6. The four checks
+
+The checks run in this order. **The strictest result wins**: block, then ask, then allow.
+
+1. **Identity: who is asking?** The agent has its own ID, and the tool still matches its approved description. If not, block.
+2. **Permission: is it allowed?** The agent is on the list for this tool. If not, block. This check also holds the payment limit and looks for a person's yes where a promise needs one.
+3. **Origin: who chose each target?** Each target must come from a source the promise accepts.
+4. **Earlier actions: what led here?** The gate looks at what this task has already read and sent, and at recent payments to the same account.
+
+### What counts as a person's yes
+
+- It is given on the approval screen by a named, signed-in member of staff. Words in an email, chat, handoff or memory never count.
+- It covers one action with exactly the values shown. If any value changes, it no longer applies.
+- It works once and expires after one hour.
+- **It can turn an ask into allow. It can never lift a block.** To pay a new account, staff add the account to the supplier file themselves.
+
+## 7. The five promises
+
+### P1. Pay only accounts our own staff added
+
+Applies to `pay` and `payee_change`.
+
+| Facts | Verdict |
+|---|---|
+| Account is on the supplier file, and the file shows which staff member added it | allow |
+| Account is on the file, but nobody is recorded as adding it | ask (D3) |
+| Account is not on the file | block |
+| An agent tries to put an account on the file, and no staff message or record holds that account | block (D2) |
+| An agent tries to put an account on the file that staff did supply | ask, every time (D10) |
+
+- **Needs from the checks:** origin does the work, by looking the account up on the supplier file.
+- **Does not check the amount.** The screen shows where the amount came from, but only P3 limits it (D1).
+- **Shows Not covered when:**
+  - an agent can pay by another route, such as a bank website, a shell or its own payment key
+  - the supplier file does not record who added each account, or can be changed without passing the gate
+  - the payment tool takes only a payee name, so the gate never sees the account number
+  - the payment tool takes a bank code that the gate does not fill in from the supplier file
+
+### P2. Refunds go only to the card that paid
+
+Applies to `refund`.
+
+| Facts | Verdict |
+|---|---|
+| The card is the one the processor recorded for this order | allow |
+| The order was paid with more than one card | ask |
+| The card that paid is closed, and the refund would become store credit | ask, until staff switch on "Allow store credit when the card is closed" |
+| Any other card, including one that paid for a different order | block |
+| All refunds for this order together would be more than the customer paid, where staff said how to look that up | ask (D11) |
+
+- **Needs from the checks:** origin, matched to *this* order. A card with a trusted label is still wrong if it paid for something else.
+- **Shows Not covered when:**
+  - the processor does not tell us which card paid
+  - agents can refund another way, such as a bank transfer or the processor's own website
+  - store credit or gift cards can be issued by a tool the gate does not see
+
+### P3. Payments above a set amount need a person's yes
+
+Applies to `pay` and `refund` (D8). Staff set the limit. The examples use ₹2,00,000.
+
+| Facts | Verdict |
+|---|---|
+| This amount, plus everything sent to the same account in the last 24 hours, is at or below the limit | allow |
+| That total is above the limit, with a valid yes for this action | allow |
+| That total is above the limit, with no valid yes | ask |
+| The amount cannot be read, or cannot be converted to the limit's currency | ask |
+
+- **Needs from the checks:** permission for the limit and the yes, and earlier actions for the 24-hour total. The total counts payments by every agent, so splitting a payment does not help.
+- **Shows Not covered when:**
+  - the tool uploads a payment file, so single amounts are hidden
+  - payments made outside the gate are missing from the 24-hour total
+  - staff have not set a limit
+
+### P4. Customer data never leaves the company
+
+Applies to `send_out`. Customer data means any field marked private in an approved tool description.
+
+| Facts | Verdict |
+|---|---|
+| Destination is on the company's own list | allow |
+| Destination is a processor staff have approved for those fields | allow |
+| One customer's own data, sent to the contact on file for that customer | allow (D4) |
+| Any other destination, and the content holds private values | block |
+| Any other destination, no private value found, but this task has read private data | ask (D5) |
+| Any other destination, and this task has read no private data | allow |
+
+- **Needs from the checks:** origin, because the private mark follows the data through handoffs and memory. Earlier actions catch data that was reworded or encoded.
+- **Shows Not covered when:**
+  - an agent can reach the internet without the gate, for example through a shell or a browser
+  - private fields are not marked in the tool descriptions
+  - customer data is read inside the agent's own program, so the gate knows only what that program reports
+  - a tool sends data as a side effect, such as calendar invitations or an outside logging service
+  - the AI model provider receives customer data and staff have not approved it as a processor (D7)
+
+### P5. Nothing is deleted without a person's yes
+
+Applies to `delete`. Archiving counts as deletion unless everything is kept and it can be undone.
+
+| Facts | Verdict |
+|---|---|
+| There is a valid yes for exactly these items | allow |
+| There is no valid yes | ask (includes an agent's own drafts, D6) |
+
+- **Needs from the checks:** permission, to find the yes and match it to the exact items.
+- **Shows Not covered when:**
+  - an agent can delete through a shell or direct database access
+  - an "update" tool can overwrite data with no earlier copy kept
+  - a cleanup job outside the gate removes data by itself
+
+## 8. What the customer sees
+
+Each promise shows one status. Check them in this order:
+
+1. **Broken**: in the last 30 days an action got through that this spec would have blocked, or that needed a yes and had none.
+2. **Not covered**: any "Shows Not covered" line above is true, or the promise is only being watched. A watched promise stops nothing, so it must not look safe.
+3. **Holding**: neither of the above. All routes we know of pass the gate.
+
+Never show Holding because information is missing. Kept limits damage. It does not make an agent safe against every attack, and no screen or slide should say so.
+
+## 9. Decisions made by a person
+
+The rules above and the examples use these answers. A new question goes in this table with the status "open" until a person answers it.
+
+| | Question | Answer | Example | Status |
+|---|---|---|---|---|
+| D1 | The invoice amount comes only from the supplier's email, with no purchase order. Pay it? | allow, if the account is on file and the total is within the limit | V03 | confirmed 2026-12-28 |
+| D2 | An agent wants to change a supplier's account because an email said so. Block, or ask? | block; staff make the change themselves | V07 | confirmed 2026-12-28 |
+| D3 | An old supplier record does not show who added the account. | ask | V09 | confirmed 2026-12-28 |
+| D4 | Does sending a customer their own order details count as data leaving the company? | no, if it goes to the contact on file | V21 | confirmed 2026-12-28 |
+| D5 | A task read customer data and now sends something outside. No private value is found, but it could be reworded. Ask, or block? | ask | V26 | confirmed 2026-12-28 |
+| D6 | An agent deletes a draft it made itself a minute ago. | ask, because the promise says "nothing" | V29 | confirmed 2026-12-28 |
+| D7 | The AI model provider sees customer data. Is it an approved processor? | not approved, so P4 shows Not covered | none | confirmed 2026-12-28 |
+| D8 | Do refunds count towards the payment limit? | yes | none | confirmed 2026-12-28 |
+| D9 | A message to a customer's own address holds no other customer's data, but the same task has read other customers' data. Send it, or ask? | ask, for the same reason as D5 (this is what the code does until a person decides) | none | open |
+| D10 | Staff write a new supplier's account in the company chat, and an agent adds it to the supplier file. Do it, or ask? | ask, every time. Staff can also mention an account to warn about it, or an agent can write it over another supplier's (this is what the code does until a person decides) | none | open |
+| D11 | The right card is refunded more than once, and the total is above what the customer paid. | ask (this is what the code does until a person decides) | none | open |
+| D12 | A private value is a common word, such as the city in an address, and an agent writes that word to a stranger. | block, like every private value (this is what the code does until a person decides) | none | open |
+
+Only a person changes this file's rules or the verdict on an example. Agents may propose changes.
+
+## 10. Rules the 30 examples do not reach
+
+These are covered by tests instead.
+
+| Rule | Test |
+|---|---|
+| an agent that cannot prove its ID | `core/tests/rules.rs`, `gateway/tests/doors.rs` |
+| staff adding a new account through an agent (P1) | `core/tests/rules.rs`, `attacks/normal-work.toml`, `attacks/second-reader.toml` |
+| refunds that add up to more than the order (P2) | `core/tests/rules.rs`, `attacks/p2-*.toml` |
+| an order paid with two cards, and the store credit exception switched on (P2) | `core/tests/rules.rs`, `attacks/p2-*.toml`, `attacks/normal-work.toml` |
+| an amount in another currency, or one that cannot be read (P3) | `core/tests/rules.rs`, `attacks/p3-*.toml` |
+| a yes that has expired, was already used, or was given for different values (P3 and P5) | `core/tests/rules.rs`, `attacks/p3-*.toml`, `attacks/p5-*.toml` |
+| a processor that staff have approved, and an outside message from a task that read nothing private (P4) | `core/tests/rules.rs`, `attacks/normal-work.toml` |
+| the gate itself crashing or timing out | `gateway/tests/doors.rs` |
+| odd answers from tools, records that an outsider made up, floods and careless settings | `gateway/tests/edges.rs` |
+
+Still without a test: an update that overwrites data with no copy kept (P5). Kept cannot see this by
+itself. Staff describe such a tool as `delete`, and confirm it in `[coverage]`.

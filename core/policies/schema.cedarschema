@@ -1,0 +1,47 @@
+// What the rules may look at. The gate finds out every fact itself; an agent never supplies one.
+// A "?" marks a fact that can be missing. The rules treat a missing fact as a reason to stop.
+namespace Kept {
+  entity Agent;
+  entity Tool;
+
+  type Facts = {
+    // Identity and permission
+    agent_known: Bool,
+    tool_unchanged: Bool,
+    undeclared_values: Bool,
+    agent_may_use_tool: Bool,
+
+    // Labels, as numbers: unknown 0, outside 1, customer 2, system 3, staff 4
+    held_trust: Long,
+    claimed_trust?: Long,
+
+    // Money, in the smallest unit of the currency (paise, cents)
+    amount?: Long,
+    limit?: Long,
+    sent_last_24h?: Long,
+
+    // P1
+    on_supplier_file?: Bool,
+    added_by?: String,
+    account_trust?: Long,
+
+    // P2
+    card?: String,
+    cards_that_paid?: Set<String>,
+    several_cards_paid?: Bool,
+    card_closed?: Bool,
+    store_credit?: Bool,
+    store_credit_allowed: Bool,
+    above_order_total?: Bool,
+
+    // P4. destination is one of: company, processor, customer, other
+    destination?: String,
+    private_found?: Bool,
+    only_this_customers_data?: Bool,
+    task_read_private?: Bool,
+    task_read_other_customers?: Bool,
+  };
+
+  action read, pay, refund, payee_change, send_out, delete, handoff, memory_write, unapproved
+    appliesTo { principal: [Agent], resource: [Tool], context: Facts };
+}
