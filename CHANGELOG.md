@@ -1,11 +1,12 @@
 # Changes
 
-## Not released yet
+## 0.1.2
 
 The gate decides exactly as before.
 
 - New screens. Every screen now shows the same picture: the company on the left, the outside world on the
   right, and the gate between them. A line shows a value on its way, and its colour says who wrote it.
+- The screens are white and black. Colour is left for what needs attention.
 - The gate is drawn as five strokes, one for each promise. A promise that does not hold leaves a gap, also in
   the small mark at the top of every screen.
 - The screens have their own typeface, Anek Latin, built into the program. Nothing is loaded from the internet.
