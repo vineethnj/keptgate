@@ -35,6 +35,7 @@ hold_seconds = 0
 from = {{ file = "suppliers.csv" }}
 account = "account"
 added_by = "added_by"
+staff = ["Asha"]
 [servers.bank]
 sdk = true
 [tools."bank.pay"]

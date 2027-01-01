@@ -34,6 +34,9 @@ fields = ["name", "address"]
 from = { tool = "suppliers.by_account", argument = "account" }
 account = "account"
 added_by = "added_by"
+staff = ["Asha Rao", "Asha Rao, Finance", "Dev Menon, Finance"]
+name = "name"
+by_name = { tool = "suppliers.by_name", argument = "name" }
 
 [orders]
 from = { tool = "payments.order_record", argument = "order" }
@@ -55,6 +58,7 @@ staff.command = "demo"
 [tools."mail.read"]
 type = "read"
 label = "outside"
+may_hold_customer_data = true    # customers write here too
 
 [tools."mail.send"]
 type = "send_out"
@@ -65,18 +69,20 @@ content = ["subject", "body"]
 [tools."staff.messages"]
 type = "read"
 label = "staff"
+only_staff_can_write = true
 
 [tools."suppliers.find"]
 type = "read"
 label = "system"
 outside_fields = ["notes"]
+looks_things_up = true
 other = ["name"]
 
 [tools."suppliers.set_account"]
 type = "payee_change"
 label = "system"
 account = "account"
-other = ["name"]
+supplier = "name"
 
 [tools."bank.pay"]
 type = "pay"
@@ -84,6 +90,7 @@ label = "system"
 account = "account"
 amount = "amount"
 other = ["reference"]
+checked = ["reference"]
 
 [tools."orders.find"]
 type = "read"
@@ -92,6 +99,7 @@ outside_fields = ["customer_note"]
 private = ["name", "email", "phone", "address"]
 customer = "customer"
 contact = ["email"]
+looks_things_up = true
 other = ["search"]
 
 [tools."payments.refund"]

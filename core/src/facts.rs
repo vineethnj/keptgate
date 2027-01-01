@@ -97,6 +97,9 @@ pub struct Approval {
     pub values_match: bool,
     pub already_used: bool,
     pub minutes_old: i64,
+    /// The rules whose reasons were on the screen. `None` in a log line from before the gate kept them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasons: Option<BTreeSet<String>>,
 }
 
 impl Approval {
@@ -106,6 +109,11 @@ impl Approval {
             && !self.already_used
             && !self.by.trim().is_empty()
             && (0..=valid_minutes).contains(&self.minutes_old)
+    }
+
+    /// Was this rule's reason on the screen when the person said yes?
+    pub fn covers(&self, rule: &str) -> bool {
+        self.reasons.as_ref().is_some_and(|all| all.contains(rule))
     }
 }
 
@@ -136,11 +144,19 @@ pub struct Facts {
     pub limit: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_last_24h: Option<i64>,
+    /// It is paid again and again, so nobody can say how much it will be.
+    pub repeats: bool,
+    /// It says on which day the money goes out, and the gate cannot read it.
+    pub date_unreadable: bool,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_supplier_file: Option<bool>,
+    /// The member of staff who added the account. Only a name on the company's own list of staff.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub added_by: Option<String>,
+    /// What the supplier file says instead, such as a dash or the name of a web form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_by_other: Option<String>,
     /// The most trusted source that this account came from. Only used to change the supplier file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_label: Option<Label>,
@@ -171,6 +187,10 @@ pub struct Facts {
     pub task_read_other_customers: Option<bool>,
     /// It sends or opens up something that the gate cannot look into, such as a file named by its number.
     pub unseen_content: bool,
+    /// It holds a link to a place that is not ours. Whoever opens it tells that place what the link says.
+    pub link_outside: bool,
+    /// The records show different contacts for this customer, so it could be two people.
+    pub contact_in_doubt: bool,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
@@ -195,9 +215,12 @@ impl Facts {
         put("amount", self.amount.map(|v| json!(v)));
         put("limit", self.limit.map(|v| json!(v)));
         put("sent_last_24h", self.sent_last_24h.map(|v| json!(v)));
+        put("repeats", Some(json!(self.repeats)));
+        put("date_unreadable", Some(json!(self.date_unreadable)));
         put("on_supplier_file", self.on_supplier_file.map(|v| json!(v)));
-        let added_by = self.added_by.as_deref().filter(|name| !name.trim().is_empty());
-        put("added_by", added_by.map(|v| json!(v)));
+        let name = |by: &Option<String>| by.as_deref().filter(|name| !name.trim().is_empty()).map(|v| json!(v));
+        put("added_by", name(&self.added_by));
+        put("added_by_other", name(&self.added_by_other));
         put("account_trust", self.account_label.map(|l| json!(l.trust())));
         put("card", self.card.as_ref().map(|v| json!(v)));
         put("cards_that_paid", self.cards_that_paid.as_ref().map(|v| json!(v)));
@@ -212,6 +235,8 @@ impl Facts {
         put("task_read_private", self.task_read_private.map(|v| json!(v)));
         put("task_read_other_customers", self.task_read_other_customers.map(|v| json!(v)));
         put("unseen_content", Some(json!(self.unseen_content)));
+        put("link_outside", Some(json!(self.link_outside)));
+        put("contact_in_doubt", Some(json!(self.contact_in_doubt)));
         serde_json::Value::Object(all)
     }
 }

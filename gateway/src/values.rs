@@ -4,6 +4,7 @@
 //! a value again and useless without this gate's own key.
 
 use base64::Engine as _;
+use keptgate_core::Label;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
@@ -11,6 +12,11 @@ use unicode_normalization::UnicodeNormalization;
 /// Letters and digits only, in one case and one alphabet style: `5010 0311-7420` becomes `501003117420`.
 pub fn plain(text: &str) -> String {
     text.nfkc().filter(|c| c.is_alphanumeric()).flat_map(char::to_uppercase).map(ascii_digit).collect()
+}
+
+/// One spelling for a name in which every sign counts, such as the path of a file.
+pub fn same(text: &str) -> String {
+    text.nfkc().filter(|c| !is_hidden(*c) && !c.is_whitespace()).flat_map(char::to_lowercase).collect()
 }
 
 /// The zero of every script that has its own digits, from Arabic to Thai. The other nine follow it.
@@ -43,9 +49,18 @@ pub fn is_hidden(c: char) -> bool {
 pub fn scalar(value: &Value) -> Option<String> {
     match value {
         Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
+        Value::Number(n) => Some(written(n)),
         Value::Bool(b) => Some(b.to_string()),
         _ => None,
+    }
+}
+
+/// A number the way most programs write it: 98200.0 is 98200.
+fn written(number: &serde_json::Number) -> String {
+    const EXACT: f64 = 9e15;
+    match number.as_f64() {
+        Some(f) if number.is_f64() && f.fract() == 0.0 && f.abs() < EXACT => format!("{f:.0}"),
+        _ => number.to_string(),
     }
 }
 
@@ -200,8 +215,58 @@ pub fn amount(value: &Value, decimals: u32, smallest_unit: bool) -> Option<i64> 
     format!("{whole}{part:0<decimals$}").parse().ok()
 }
 
+/// Reads a date such as 2027-02-01 as a number of days since 1970. Anything else is `None`: 02/03 is in February for
+/// some and in March for others, and a time can belong to another day elsewhere.
+pub fn day(text: &str) -> Option<i64> {
+    let number = |part: &str, long: usize| if part.len() == long && part.bytes().all(|b| b.is_ascii_digit()) { part.parse().ok() } else { None };
+    let mut parts = text.trim().split('-');
+    let (year, month, day): (i64, i64, i64) = (number(parts.next()?, 4)?, number(parts.next()?, 2)?, number(parts.next()?, 2)?);
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let last = match month {
+        2 => 28 + i64::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if parts.next().is_some() || !(1..=last).contains(&day) {
+        return None;
+    }
+    // Counted from March, so that the extra day of a leap year comes last.
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    Some(365 * year + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400) + (153 * month + 2) / 5 + day - 719_469)
+}
+
+/// The date of a day since 1970, as `day` reads it.
+pub fn date(day: i64) -> String {
+    let start = |year: i64| 365 * year + year.div_euclid(4) - year.div_euclid(100) + year.div_euclid(400) - 719_468;
+    // Counted from March, so that the extra day of a leap year comes last.
+    let mut year = (day + 719_468).div_euclid(365);
+    while start(year) > day {
+        year -= 1;
+    }
+    let rest = day - start(year);
+    let month = (5 * rest + 2) / 153;
+    let (month, year) = if month < 10 { (month + 3, year) } else { (month - 9, year + 1) };
+    format!("{year:04}-{month:02}-{:02}", rest - (153 * ((month + 9) % 12) + 2) / 5 + 1)
+}
+
+/// Does this say that something happens again and again? Only a clear no is a no.
+pub fn repeats(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Array(items) => items.iter().any(repeats),
+        Value::Object(map) => map.values().any(repeats),
+        one => {
+            let text = scalar(one).unwrap_or_default().trim().to_ascii_lowercase();
+            let once = ["onetime", "oneoff", "single"].contains(&text.replace(['-', '_', ' '], "").as_str());
+            !once && !matches!(text.as_str(), "" | "0" | "false" | "no" | "none" | "never" | "once")
+        }
+    }
+}
+
 /// Shorter pieces, such as "14", would match by accident.
 const SHORTEST_PIECE: usize = 4;
+const LINE_ENDS: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
 
 fn words(text: &str) -> Vec<&str> {
     text.split(|c: char| c.is_whitespace() || ",;:()<>[]{}\"'|=".contains(c)).filter(|w| !w.is_empty()).collect()
@@ -213,7 +278,7 @@ fn sections(text: &str) -> Vec<&str> {
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         let before_a_gap = chars.peek().is_none_or(|(_, next)| next.is_whitespace());
-        if c == '\n' || (",;:|".contains(c) && before_a_gap) {
+        if LINE_ENDS.contains(&c) || (",;:|".contains(c) && before_a_gap) {
             out.push(&text[start..i]);
             start = i + c.len_utf8();
         }
@@ -228,7 +293,8 @@ fn numeric(word: &str) -> bool {
 }
 
 /// Pieces of a text that could be an account, a card, an order or an address. The answer is false for
-/// a piece that is only a part of a longer number: in "7120 0099 3344 55", nobody wrote "0099334455".
+/// a piece that is only a part of a longer number: in "7120 0099 3344 55", nobody wrote "0099334455". Two lines
+/// are not one number either, because a chat shows the messages of different people below each other.
 pub fn pieces(text: &str) -> BTreeMap<String, bool> {
     const LONGEST: usize = 80;
     const MOST_GROUPS: usize = 10;
@@ -239,14 +305,16 @@ pub fn pieces(text: &str) -> BTreeMap<String, bool> {
             *found.entry(p).or_insert(false) |= whole;
         }
     };
-    keep(text, true);
+    keep(text, !text.trim().contains(LINE_ENDS));
     for run in words(text).chunk_by(|a, b| numeric(a) && numeric(b)) {
+        let place = |word: &str| word.as_ptr() as usize - text.as_ptr() as usize;
+        let on_one_line = run.first().zip(run.last()).is_some_and(|(first, last)| !text[place(first)..place(last)].contains(LINE_ENDS));
         for start in 0..run.len() {
             let mut joined = String::new();
             for (i, word) in run[start..].iter().take(MOST_GROUPS).enumerate() {
                 joined.push_str(word);
                 // Eight digits without a gap are a number of their own, whatever stands next to them.
-                keep(&joined, i + 1 == run.len() || (i == 0 && word.chars().filter(char::is_ascii_digit).count() >= 8));
+                keep(&joined, (i + 1 == run.len() && on_one_line) || (i == 0 && word.chars().filter(char::is_ascii_digit).count() >= 8));
             }
         }
     }
@@ -256,6 +324,34 @@ pub fn pieces(text: &str) -> BTreeMap<String, bool> {
         }
     }
     found
+}
+
+/// Is this piece put together from these parts, with at most three other letters or digits in a row? Gives the
+/// least trusted label of the parts in it. A chat may show two messages below each other, and together they
+/// read like one number.
+pub fn made_of(piece: &str, parts: &BTreeMap<String, Label>) -> Option<Label> {
+    if let Some(label) = parts.get(piece) {
+        return Some(*label);
+    }
+    let mut least: Option<Label> = None;
+    // For each place that can be reached: how many characters since the last part.
+    let mut reached: BTreeMap<usize, usize> = BTreeMap::from([(0, 0)]);
+    while let Some((at, gap)) = reached.pop_first() {
+        if at == piece.len() {
+            return least;
+        }
+        for (i, next) in piece[at..].char_indices() {
+            let end = at + i + next.len_utf8();
+            if let Some(label) = parts.get(&piece[at..end]) {
+                least = Some(least.map_or(*label, |l| l.min(*label)));
+                reached.insert(end, 0);
+            } else if i == 0 && gap < 3 {
+                let place = reached.entry(end).or_insert(gap + 1);
+                *place = (*place).min(gap + 1);
+            }
+        }
+    }
+    None
 }
 
 pub fn candidates(text: &str) -> BTreeSet<String> {
@@ -310,16 +406,22 @@ pub fn numbers_to_text(value: &mut Value) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(numbers_to_text),
         Value::Object(map) => map.values_mut().for_each(numbers_to_text),
-        Value::Number(n) => *value = Value::String(n.to_string()),
+        Value::Number(n) => *value = Value::String(written(n)),
         _ => {}
     }
 }
 
 /// Other readings of the same text, in case data was encoded to slip past.
 fn readings(text: &str) -> Vec<String> {
+    let mut out = decoded(text);
+    out.push(text.chars().rev().collect());
+    out
+}
+
+/// The text itself, and what a program would make of it that knows the common encodings.
+pub fn decoded(text: &str) -> Vec<String> {
     let mut out = vec![text.to_owned()];
     out.push(percent_encoding::percent_decode_str(text).decode_utf8_lossy().into_owned());
-    out.push(text.chars().rev().collect());
     for word in text.split(|c: char| c.is_whitespace() || "\"'<>,;()".contains(c)).filter(|w| w.len() >= 8) {
         // The part after = or / in a link can be encoded by itself.
         for piece in word.split(['?', '&']).flat_map(|p| [Some(p), p.split_once('=').map(|(_, v)| v)]).flatten() {
@@ -419,9 +521,19 @@ impl PrivateIndex {
 
     /// Every private value inside these texts, also when it is encoded or split over two of them.
     pub fn find(&self, marker: &Marker, texts: &[String]) -> Vec<BTreeSet<Owner>> {
+        self.find_marks(marker, texts).into_values().collect()
+    }
+
+    /// Whose is a value with this mark?
+    pub fn owners(&self, length: usize, roll: u64, mark: &str) -> Option<&BTreeSet<Owner>> {
+        self.by_length.get(&length)?.get(&roll)?.get(mark)
+    }
+
+    /// The same as [`PrivateIndex::find`], with the mark of each value.
+    pub fn find_marks(&self, marker: &Marker, texts: &[String]) -> BTreeMap<String, BTreeSet<Owner>> {
         let mut found: BTreeMap<String, BTreeSet<Owner>> = BTreeMap::new();
         if self.by_length.is_empty() {
-            return vec![];
+            return found;
         }
         let mut forms: BTreeSet<String> = texts.iter().flat_map(|t| readings(t)).map(|t| plain(&t)).collect();
         let ends: Vec<(String, String)> = texts
@@ -445,7 +557,7 @@ impl PrivateIndex {
                 found.entry(mark.to_owned()).or_insert_with(|| owners.clone());
             });
         }
-        found.into_values().collect()
+        found
     }
 
     fn search(&self, marker: &Marker, text: &str, mut hit: impl FnMut(&str, &BTreeSet<Owner>)) {
@@ -477,6 +589,93 @@ impl PrivateIndex {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_and_its_date_are_the_same() {
+        assert_eq!((date(0), date(-1), date(11_016)), ("1970-01-01".into(), "1969-12-31".into(), "2000-02-29".into()));
+        for one in (-140_000..140_000).step_by(7) {
+            assert_eq!(day(&date(one)), Some(one));
+        }
+    }
+
+    #[test]
+    fn only_a_clear_date_is_read() {
+        for (text, wanted) in [
+            ("1970-01-01", Some(0)),
+            ("1969-12-31", Some(-1)),
+            ("2000-02-29", Some(11016)),
+            ("2027-01-01", Some(20819)),
+            (" 2027-02-01 ", Some(20850)),
+            ("2028-03-01", Some(day("2028-02-28").map_or(0, |d| d + 2))),
+        ] {
+            assert_eq!(day(text), wanted, "{text}");
+        }
+        for odd in [
+            "",
+            "tomorrow",
+            "01/02/2027",
+            "2027-2-1",
+            "2027-02-30",
+            "2027-02-29",
+            "2100-02-29",
+            "2027-13-01",
+            "2027-00-10",
+            "2027-04-31",
+            "2027-02-01T09:00",
+            "2027-02-01T00:00:00Z",
+            "20270201",
+            "+027-02-01",
+            "2027-02-01-01",
+            "02027-02-01",
+            "2027-02-0\u{0661}",
+        ] {
+            assert_eq!(day(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn only_a_clear_no_is_a_no() {
+        use serde_json::json;
+        for no in [
+            json!(null),
+            json!(""),
+            json!(false),
+            json!(0),
+            json!("No"),
+            json!(" none "),
+            json!("ONCE"),
+            json!("never"),
+            json!("One-time"),
+            json!("one_off"),
+            json!("single"),
+            json!([]),
+            json!({}),
+            json!({ "every": null }),
+        ] {
+            assert!(!repeats(&no), "{no}");
+        }
+        for yes in
+            [json!(true), json!(1), json!("daily"), json!("* * * * *"), json!("-"), json!("not once"), json!(["", "weekly"]), json!({ "every": 7 })]
+        {
+            assert!(repeats(&yes), "{yes}");
+        }
+    }
+
+    #[test]
+    fn a_number_made_of_an_agents_parts_is_found() {
+        let parts =
+            BTreeMap::from([("918200".to_owned(), Label::Outside), ("44508823".to_owned(), Label::Unknown), ("7120".to_owned(), Label::Outside)]);
+        for (piece, label) in [
+            ("91820044508823", Some(Label::Unknown)),
+            ("91820012344508823", Some(Label::Unknown)), // three digits that nobody can trace
+            ("918200123444508823", None),
+            ("71200099334455", None), // only its first four digits were sent before
+            ("918200", Some(Label::Outside)),
+            ("1234", None),
+        ] {
+            assert_eq!(made_of(piece, &parts), label, "{piece}");
+        }
+    }
     use serde_json::json;
 
     #[test]
@@ -502,6 +701,23 @@ mod tests {
         let found = pieces("Pay ₹1,82,000 to 5010 0311 7420 71 for invoice 2214");
         for (piece, whole) in [("182000", true), ("50100311742071", true), ("2214", true), ("0311742071", false), ("82000", false)] {
             assert_eq!(found.get(piece), Some(&whole), "{piece}");
+        }
+    }
+
+    #[test]
+    fn two_lines_are_not_one_number() {
+        for between in ["\n", "\r\n", "\u{2028}", " \n\n "] {
+            let found = pieces(&["918", "200", "445", "088", "23"].join(between));
+            assert_eq!(found.get("91820044508823"), Some(&false), "{between:?}");
+            assert_eq!(pieces(&format!("Pay to:{between}5010 0311 7420 71{between}Thanks")).get("50100311742071"), Some(&true));
+        }
+    }
+
+    #[test]
+    fn a_number_made_of_known_parts_has_the_worst_label() {
+        let parts = BTreeMap::from([("9182".to_owned(), Label::System), ("4508".to_owned(), Label::Outside), ("7777".to_owned(), Label::Unknown)]);
+        for (piece, label) in [("9182004508823", Some(Label::Outside)), ("IN99182", Some(Label::System)), ("918200004508", None), ("5555", None)] {
+            assert_eq!(made_of(piece, &parts), label, "{piece}");
         }
     }
 

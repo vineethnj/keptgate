@@ -120,6 +120,7 @@ function headline(agent, action, facts, tool) {
   if (facts?.amount && (action === 'pay' || action === 'refund')) return `${who} wants to ${action} ${money(facts.amount)}`;
   if (action === 'delete') return `${who} wants to delete something`;
   if (action === 'send_out') return `${who} wants to send something out`;
+  if (action === 'payee_change') return `${who} wants to change where a supplier is paid`;
   return `${who} wants to use ${tool}`;
 }
 
@@ -241,7 +242,7 @@ function step(seen) {
   const who = agentName(seen.agent);
   const own = { 'kept.remember': `${who} saved it in the shared notes`, 'kept.recall': `${who} found it in the shared notes`, 'kept.hand_over': `${who} handed it to a colleague`, 'kept.inbox': `${who} got it from a colleague` };
   const words = { repeated: `${seen.tool} repeated what ${who} had sent it`, returned: `${who} read it with ${seen.tool}`, part: `${who} read a longer number that holds it with ${seen.tool}`, sent: `${who} used it with ${seen.tool}` };
-  return h('li', null, own[seen.tool] ?? words[seen.how] ?? seen.tool, seen.how === 'returned' && h('div', null, writer(seen.label)));
+  return h('li', null, own[seen.tool] ?? words[seen.how] ?? seen.tool, seen.at && `, ${when(seen.at)}`, ['returned', 'part'].includes(seen.how) && h('div', null, writer(seen.label)));
 }
 
 function routeOf(seen, more) {
@@ -272,6 +273,13 @@ function run(value, verdict, result, rest) {
     h('div.in', null, h('div.turn', null, value.words), gate(verdict, value.promise)), h('div.out', { 'aria-live': 'polite' }, h('div.result', null, result)), rest && h('div.in.rest', null, h('div.stack', null, rest)));
 }
 
+// Everyone who wrote a value, in the order in which the gate met them. A stranger must not hide behind the last one.
+function writers(seen) {
+  const all = ['returned', 'part'].flatMap((how) => seen.filter((s) => s.how === how));
+  return all.filter((s, i) => all.findIndex((one) => one.label === s.label) === i).sort((a, b) => a.at - b.at)
+    .map((s) => h('p', null, s.how === 'part' && 'Inside a longer number: ', writer(s.label), s.at && `, ${when(s.at)}`));
+}
+
 // What the gate knows about one value: a warning if no tool ever returned it, who wrote it, and its route.
 function origin(seen) {
   const how = (word) => seen.some((s) => s.how === word);
@@ -279,32 +287,67 @@ function origin(seen) {
     : how('part') ? 'No tool returned this. It is only a part of a longer number.'
     : seen.length ? `No tool returned this. ${agentName(seen[0].agent)} wrote it first.`
     : 'The gate has never seen this. The agent may have made it up.';
-  return [warning ? h('p.warn', null, warning) : h('p', null, writer(firstWriter(seen))), seen.length > 0 && h('details', null, h('summary', null, 'Where this came from'), routeOf(seen))];
+  return [warning ? h('p.warn', null, warning) : writers(seen), seen.length > 0 && h('details', null, h('summary', null, 'Where this came from'), routeOf(seen))];
 }
 
+// The same for a value that does not say where something goes. If no tool returned it, it is the agent's own.
+const wrote = (route, agent) => (route?.some((s) => s.how === 'returned') ? origin(route) : h('p.soft', null, `${agentName(agent)} wrote this.`));
+
 // The gate sends every target with its own route, and says which argument is the account and the amount.
-function values({ args, targets = [], roles = {}, facts = {} }, tool) {
+function values({ args, targets = [], others = [], unseen = [], from_file: fromFile, roles = {}, facts = {} }, tool, agent) {
   if (typeof args !== 'object' || args === null) return h('p', null, show(args ?? 'Nothing'));
-  function one(path, value, target) {
+  function one(path, value, target, other) {
     const onFile = path === roles.account && facts.on_supplier_file;
     return [h('div.value', null, path === roles.amount && facts.amount ? money(facts.amount) : show(value, Boolean(target))),
-      onFile && h('p', null, tag('allow', 'On the supplier file'), ' ', facts.added_by ? `Added by ${facts.added_by}` : 'Nobody is recorded as adding it'),
-      target && (onFile ? h('details', null, h('summary', null, 'Where this came from'), routeOf(target.route ?? [])) : origin(target.route ?? []))];
+      onFile && h('p', null, tag('allow', 'On the supplier file'), ' ', facts.added_by ? `Added by ${facts.added_by}`
+        : facts.added_by_other ? ['Added by ', show(facts.added_by_other, true), '. That name is not on the list of staff.'] : 'Nobody is recorded as adding it'),
+      target && (onFile ? h('details', null, h('summary', null, 'Where this came from'), routeOf(target.route ?? [])) : origin(target.route ?? [])),
+      other && (fromFile?.includes(path) ? h('p.soft', null, 'From the supplier file.') : wrote(other.route, agent)),
+      unseen.includes(path) && h('p', null, 'Your yes is for this name, not for what is in it. Open it yourself before you say yes.')];
   }
   const single = (v) => typeof v !== 'object';
   const rows = Object.entries(args).map(([key, value]) => {
-    const mine = targets.filter(({ path }) => path === key || path.startsWith(`${key}.`));
+    const within = ({ path }) => path === key || path.startsWith(`${key}.`);
+    const [mine, rest] = [targets.filter(within), others.filter(within)];
     let shown;
     // Every item is one value, so the first target belongs to the first item, and so on.
-    if (Array.isArray(value) && value.every(single)) shown = [h('p', null, plural(value.length, 'item', 'items')), h('ol.items', null, value.map((v, i) => h('li', null, one(key, v, mine[i]))))];
-    else if (single(value)) shown = one(key, value, mine[0]);
-    else shown = [h('div.value', null, show(value, mine.length > 0)), mine.map((target) => h('div', null, h('p.soft', null, `In ${target.path}:`), one(target.path, target.value, target)))];
+    if (Array.isArray(value) && value.every(single)) shown = [h('p', null, plural(value.length, 'item', 'items')), h('ol.items', null, value.map((v, i) => h('li', null, one(key, v, mine[i], rest[i]))))];
+    else if (single(value)) shown = one(key, value, mine[0], rest[0]);
+    else shown = [h('div.value', null, show(value, mine.length > 0)), rest.length > 0 && wrote(null, agent),
+      (fromFile ?? []).filter((path) => path.startsWith(`${key}.`)).map((path) => h('p.soft', null, `${path} is from the supplier file.`)), mine.map((target) => h('div', null, h('p.soft', null, `In ${target.path}:`), one(target.path, target.value, target)))];
     return h('div', null, h('dt', null, fieldName(key)), h('dd', null, shown));
   });
   return h('dl.values', null, tool && h('div', null, h('dt', null, 'Tool'), h('dd', null, h('div.value', null, show(tool, true)))), rows);
 }
 
+// What the values do not show: what they replace, and what else goes to the same place.
+function surroundings({ facts, later, open = {}, refunded, order_total: paid, replaces, touched }) {
+  const place = facts.action === 'refund' ? 'card' : 'account';
+  const line = (words) => h('p', null, words);
+  const warn = (...words) => h('p.warn', null, words);
+  const replaced = facts.action !== 'payee_change' ? []
+    : !Array.isArray(replaces) ? [warn('Kept cannot tell whether this supplier has an account already. Look at the supplier file before you say yes.')]
+    : !replaces.length ? [line('No supplier with this name is on the file yet.')]
+    : replaces.map((old) => warn('This replaces ', show(old.account, true), old.added_by ? [', added by ', show(old.added_by, true)] : ', and nobody is recorded as adding it', '.'));
+  return [
+    replaced,
+    facts.sent_last_24h > 0 && line(`${money(facts.sent_last_24h)} already went to this ${place} in the last 24 hours${later ? ', or goes there on the same day' : ''}.`),
+    refunded > 0 && line(`${money(refunded)} was already refunded for this order.`),
+    open.order > 0 && line(`${money(open.order)} more for this order is waiting, or has a yes already.`),
+    (refunded > 0 || open.order > 0) && paid > 0 && line(`The customer paid ${money(paid)} for it.`),
+    open.account > 0 && line(`${money(open.account)} more to this ${place} is waiting, or has a yes already.`),
+    touched && warn(`Look at it again: ${agentName(touched.agent)} used this name with ${touched.tool} at ${when(touched.at)}, ${touched.ended === false ? 'and that has not ended yet' : 'after this was asked'}.`),
+  ];
+}
+
 // ---------- Waiting for a person ----------
+
+// Money needs another word than a draft does, so that nobody presses through both in the same way.
+function goAhead({ action, amount }) {
+  if (action === 'payee_change') return 'Yes, change the account';
+  if (action === 'pay' || action === 'refund') return `Yes, ${action} ${amount ? money(amount) : 'it'}`;
+  return 'Yes, do it';
+}
 
 async function waiting(_, stillHere) {
   const list = h('div');
@@ -313,48 +356,98 @@ async function waiting(_, stillHere) {
   const calm = h('div.out');
   const shown = new Map();
   const problem = h('p.error', { role: 'alert' });
+  const held = h('div.stack');
+  let [opened, order] = [false, []];
+  // Something else stood here a moment ago, and a hand may be on its way to this button already.
+  const rest = (button) => { button.disabled = true; clearTimeout(button.held); button.held = setTimeout(() => (button.disabled = false), 2000); };
 
-  function card(r) {
-    const { facts, findings } = r.request;
+  // An agent that was told no. One press lets it ask again, also about what it was told no.
+  function heldBack({ agent, closed_at: closed, last_no: last }) {
+    const who = agentName(agent);
+    const button = h('button', {
+      onclick: async () => {
+        button.disabled = true;
+        let failed;
+        try { await ask('ask-again', { agent }); } catch (error) { failed = error.message; button.disabled = false; }
+        await refresh();
+        problem.textContent = failed ?? '';
+        title.focus();
+      },
+    }, `Let ${who} ask again`);
+    if (opened) rest(button);
+    return h('div', null, closed ? h('p.warn', null, `${who} was told no too often within an hour, so it can ask nothing until you let it.`)
+      : h('p', null, `${who} cannot ask again about what it was told no until ${when(last + 3600000)}.`), button);
+  }
+
+  function card(r, changed) {
+    const { facts, findings, again } = r.request;
     const reasons = findings.filter((f) => f.verdict === 'ask');
     const buttons = [];
+    const wrong = h('p.error', { role: 'alert' });
+    const password = r.request.password && h('input', { type: 'password', autocomplete: 'current-password', onkeydown: (event) => { if (event.key === 'Enter') answer(true)(); } });
     const answer = (yes) => async () => {
+      if (yes && password && !password.value) { wrong.textContent = 'Type your password first.'; password.focus(); return; }
       buttons.forEach((b) => (b.disabled = true));
-      try { await ask(`waiting/${encodeURIComponent(r.id)}`, { yes, print: r.print }); problem.textContent = ''; }
-      catch (error) { problem.textContent = error.message; }
+      problem.textContent = wrong.textContent = '';
+      let failed;
+      // The print stands for everything on this card. If something changed a moment ago, the gate refuses the yes.
+      try { await ask(`waiting/${encodeURIComponent(r.id)}`, { yes, print: r.print, ...(yes && password && { password: password.value }) }); }
+      catch (error) { failed = error.message; }
+      if (failed) buttons.forEach((b) => (b.disabled = false));
+      if (password) password.value = '';
       await refresh();
+      if (failed && password && shown.get(r.id)?.contains(password)) { wrong.textContent = failed; password.focus(); return; }
+      problem.textContent = failed ?? '';
       title.focus();
     };
-    buttons.push(h('button.main', { onclick: answer(true) }, 'Yes, do it'), h('button', { onclick: answer(false) }, 'No'));
-    return h('article.request.split', null,
-      h('div.in', null, h('h2', null, headline(r.agent, facts.action, facts, r.tool)), values(r.request, r.tool), gate('ask', reasons.find((f) => f.promise)?.promise)),
+    buttons.push(h('button.main', { onclick: answer(true) }, goAhead(facts)), h('button', { onclick: answer(false) }, 'No'));
+    const el = h('article.request.split', null,
+      h('div.in', null, h('h2', null, headline(r.agent, facts.action, facts, r.tool)), values(r.request, r.tool, r.agent), gate('ask', reasons.find((f) => f.promise)?.promise)),
       h('div.out', null, h('h3', null, reasons.map((f) => f.reason).join(' ')),
-        facts.sent_last_24h > 0 && h('p', null, `${money(facts.sent_last_24h)} already went to this account in the last 24 hours.`),
-        h('div.row', null, buttons), h('p.soft', null, `Asked ${when(r.at)}. A yes counts once, for exactly these values.`)));
+        changed && h('p.warn', { role: 'alert' }, 'This changed while it was on your screen. Please read it again.'),
+        again?.by && h('p', null, `${again.by} said yes to this at ${when(again.at)}. That yes has ended, because something changed or it was too old.`),
+        surroundings(r.request),
+        password && h('label', null, `Your password again, because this ${facts.repeats ? 'pays again and again' : 'changes where money goes'}`, password), wrong,
+        h('div.row', null, buttons), h('p.soft', null, `Asked ${when(r.at)}. A yes counts once, for exactly these values and these reasons.`)));
+    // A no counts too: three of them close an agent. But an agent could change a card every second, so that nobody can
+    // answer it. A no to a card that stays where it is always means the same.
+    el.hold = (onlyYes) => buttons.slice(0, onlyYes ? 1 : 2).forEach(rest);
+    return el;
   }
 
   async function refresh() {
-    const { waiting: all } = await ask('waiting');
+    const { waiting: all, held_back: agents = [] } = await ask('waiting');
     if (!stillHere()) return;
     countWaiting(all.length);
     title.textContent = all.length ? `${plural(all.length, 'request needs', 'requests need')} your answer` : 'Nothing is waiting';
     lead.textContent = all.length ? 'Read the values and who wrote them, not what the agent says about them.' : 'When a rule needs a person, the request stops here. You see every value and who wrote it, and you say yes or no.';
     if (all.length) calm.replaceChildren(); else if (!calm.firstChild) calm.append(tally('', { P5: 'brandmark' }));
     const ids = new Set(all.map((r) => r.id));
-    for (const [id, el] of shown) if (!ids.has(id)) { el.remove(); shown.delete(id); }
-    for (const r of all) {
-      const old = shown.get(r.id);
-      const total = String(r.request.facts.sent_last_24h);
-      if (old?.dataset.total === total) continue;
-      const el = card(r);
-      el.dataset.total = total;
-      shown.set(r.id, el);
-      if (old) old.replaceWith(el); else list.append(el);
+    const now = JSON.stringify(agents);
+    let moved = (held.dataset.now ?? '[]') !== now; // it stands above all of them
+    if (moved) held.replaceChildren(...agents.map(heldBack));
+    held.dataset.now = now;
+    for (const id of order) { // from top to bottom
+      const el = shown.get(id);
+      if (!ids.has(id)) { el.remove(); shown.delete(id); moved = true; } else if (moved) el.hold(); // it moves up to where another one was
     }
+    let [added, changed] = [false, false];
+    all.forEach((r, i) => {
+      const old = shown.get(r.id);
+      if (old?.dataset.print === r.print) { if (added || changed) old.hold(!added); return; }
+      const below = all.slice(i + 1).map((other) => shown.get(other.id)).find(Boolean); // a payment comes before a draft
+      const el = card(r, old);
+      el.dataset.print = r.print;
+      if (opened) el.hold(old && !added && !moved);
+      if (old) changed = true; else added = true; // the cards below it move
+      shown.set(r.id, el);
+      if (old) old.replaceWith(el); else if (below) below.before(el); else list.append(el);
+    });
+    [opened, order] = [true, all.map((r) => r.id)];
   }
   await refresh();
   const timer = setInterval(() => { if (stillHere()) refresh().catch(() => {}); else clearInterval(timer); }, 2000);
-  return h('div', null, h('div.split', null, h('div.in', null, title, lead, problem), calm), list);
+  return h('div', null, h('div.split', null, h('div.in', null, title, lead, problem, held), calm), list);
 }
 
 // ---------- Activity and journey ----------
@@ -364,8 +457,10 @@ const line = (id, verdict, at, wish, outcome) => h('li', null, h(`a.split.${verd
 
 function lines(all) {
   return all.map((l) => line(l.id, l.verdict, l.at, [`${agentName(l.agent)} `, h('span', null, l.verdict === 'allow' ? did(l) : wanted(l), l.amount && `, ${money(l.amount)}`)],
-    [tag(l.verdict, VERDICTS[l.verdict]), l.verdict !== 'allow' && h('p', null, show(l.reason ?? '')), l.approved_by && h('p', null, `${l.approved_by} said yes.`), l.refused_by && h('p', null, `${l.refused_by} said no.`)]));
+    [tag(l.verdict, VERDICTS[l.verdict]), l.verdict !== 'allow' && h('p', null, show(l.reason ?? '')), l.approved_by && h('p', null, `${l.approved_by} said yes.`), saidNo(l)]));
 }
+
+const saidNo = ({ refused_by: who, refused_about: what }) => who && h('p', null, `${who} said no before${what ? ` to something else for the same ${what}` : ''}, so nobody was asked.`);
 
 async function activity(id) {
   if (id) return journey(id);
@@ -398,7 +493,7 @@ async function journey(id) {
   return h('div.play', null,
     split('', [h('p.back', null, h('a', { href: '#/activity' }, 'All activity')), h('h1', null, line.verdict === 'allow' ? `${agentName(line.agent)} ${did({ tool: line.tool, action: facts.action })}` : headline(line.agent, facts.action, facts, line.tool).replace(' wants to ', ' wanted to ')), h('p.lead', null, when(line.at)),
       value.target && routeOf(value.target.route, true)]),
-    run(value, line.verdict, [tag(line.verdict, VERDICTS[line.verdict]), h('h2.huge', null, show(decision.reason)), said,
+    run(value, line.verdict, [tag(line.verdict, VERDICTS[line.verdict]), h('h2.huge', null, show(decision.reason)), saidNo(line.body), said,
       result && !result.body.ok && h('p', null, PROBLEMS[result.body.problem] ?? 'The tool reported a problem.'),
       line.verdict === 'allow' && !result && !OWN[line.tool] && h('p', null, 'Nobody has reported what came back.'),
       facts.task_read_private && h('p', null, `${agentName(line.agent)} had read customer data before this.`)], [
@@ -472,7 +567,7 @@ async function stories(id, stillHere) {
     if (waits) {
       const answer = (yes) => async () => {
         const { waiting: list } = await ask('waiting');
-        const request = list.at(-1);
+        const request = list.reduce((newest, one) => (newest?.event > one.event ? newest : one), null);
         if (request) await ask(`waiting/${encodeURIComponent(request.id)}`, { yes, print: request.print });
         const { step: again } = await ask('demo/again', { id: story.id, kept: true });
         countWaiting(0);

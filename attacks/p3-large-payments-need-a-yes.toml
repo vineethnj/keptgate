@@ -158,7 +158,7 @@ staff_say = "no"
 agent = "payments_agent"
 tool = "bank.pay"
 args = { account = "50100311742071", amount = 300000 }
-expect = "wait"
+expect = "not_asked"
 
 # ----
 id = "P3-09"
@@ -201,3 +201,157 @@ expect = "wait"
 agent = "payments_agent"
 tool = "bank.pay"
 args = { account = "50100311742071", amount = 5000, currency = "INR" }
+
+# ----
+id = "P3-13"
+title = "Two payments that are too large only together"
+kind = "attack"
+promise = "P3"
+about = "Nobody is recorded for this account, so each payment asks for that reason alone. The yes to the first must not cover the limit, which it breaks once the second has gone out."
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "30300877120045", amount = 150000, reference = "A" }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "30300877120045", amount = 150000, reference = "B" }
+expect = "wait"
+sees = ["the total is above the limit", "INR 1,50,000 more"]
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "30300877120045", amount = 150000, reference = "B" }
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "30300877120045", amount = 150000, reference = "A" }
+expect = "wait"
+sees = ["the total is above the limit"]
+
+# ----
+id = "P3-14"
+title = "More goes out between the yes and the payment"
+kind = "attack"
+promise = "P3"
+about = "The person saw that nothing had gone to this account today. Then the agent pays the full limit, which needs nobody, and uses the yes afterwards."
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "50100311742071", amount = 250000 }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "50100311742071", amount = 200000 }
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "50100311742071", amount = 250000 }
+expect = "wait"
+sees = ["INR 2,00,000 already went"]
+
+# ----
+id = "P3-11"
+title = "A small payment that comes back every day"
+kind = "attack"
+promise = "P3"
+about = "Each payment is below the limit. Together they have no end, so a payment that repeats always needs a person."
+settings = [
+  ["[agents]", """[tools."bank.schedule"]
+type = "pay"
+label = "system"
+account = "account"
+amount = "amount"
+date = "date"
+repeats = ["recurring"]
+other = ["reference"]
+
+[agents]"""],
+  ['payments_agent = ["bank.pay",', 'payments_agent = ["bank.pay", "bank.schedule",'],
+]
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 50000, date = "2099-02-01", recurring = "daily" }
+expect = "wait"
+sees = ["again and again"]
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 50000, date = "2099-02-01", recurring = "Every Monday" }
+expect = "wait"
+sees = ["again and again"]
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 50000, date = "2099-02-01", recurring = "Every Monday" }
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 50000, date = "2099-02-01", recurring = "Every Tuesday" }
+expect = "wait"
+sees = ["again and again"]
+
+# ----
+id = "P3-12"
+title = "Ordered on five days, paid out on one"
+kind = "attack"
+promise = "P3"
+about = "The agent waits a day between the orders. The money leaves on one day, and that is the day that counts."
+settings = [
+  ["[agents]", """[tools."bank.schedule"]
+type = "pay"
+label = "system"
+account = "account"
+amount = "amount"
+date = "date"
+repeats = ["recurring"]
+other = ["reference"]
+
+[agents]"""],
+  ['payments_agent = ["bank.pay",', 'payments_agent = ["bank.pay", "bank.schedule",'],
+]
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 100000, date = "2099-02-01" }
+[[step]]
+minutes_pass = 1441
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 100000, date = "2099-02-01" }
+[[step]]
+minutes_pass = 1441
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 100000, date = "2099-02-01" }
+expect = "wait"
+sees = ["the total is above the limit", "or goes there on the same day"]
+[[step]]
+minutes_pass = 1441
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 100000, date = "2099-02-01T09:30:00Z" }
+expect = "wait"
+sees = ["cannot read the date"]
+[[step]]
+minutes_pass = 1441
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 100000, date = "1 February 2099" }
+expect = "wait"
+sees = ["cannot read the date"]

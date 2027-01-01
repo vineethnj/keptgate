@@ -40,7 +40,15 @@ fn refund(cards: &[&str]) -> Facts {
 }
 
 fn yes() -> Approval {
-    Approval { by: "Ravi in Finance".into(), on_approval_screen: true, values_match: true, already_used: false, minutes_old: 1 }
+    let reasons = ["p1.nobody_recorded", "p1.change_yes", "p3.over_limit", "p5.delete"].map(str::to_owned);
+    Approval {
+        by: "Ravi in Finance".into(),
+        on_approval_screen: true,
+        values_match: true,
+        already_used: false,
+        minutes_old: 1,
+        reasons: Some(reasons.into()),
+    }
 }
 
 fn decide(f: Facts) -> Decision {
@@ -62,6 +70,62 @@ fn the_limit_is_exact_to_the_last_paisa() {
     expect(pay(1, 9_999), Verdict::Allow, "p3.ok");
     expect(pay(1, 10_000), Verdict::Ask, "p3.split");
     expect(pay(9_999, 2), Verdict::Ask, "p3.split");
+}
+
+#[test]
+fn a_payment_that_repeats_or_has_an_odd_date_needs_a_person() {
+    let tiny = || Facts { amount: Some(1), ..payment() };
+    expect(Facts { repeats: true, ..tiny() }, Verdict::Ask, "p3.repeats");
+    expect(Facts { date_unreadable: true, ..tiny() }, Verdict::Ask, "p3.date");
+    expect(Facts { repeats: true, ..refund(&["1111"]) }, Verdict::Ask, "p3.repeats");
+}
+
+#[test]
+fn only_staff_can_vouch_for_an_account() {
+    let by = |staff: Option<&str>, other: Option<&str>| Facts { added_by: staff.map(Into::into), added_by_other: other.map(Into::into), ..payment() };
+    expect(by(Some("Asha"), None), Verdict::Allow, "p1.ok");
+    expect(by(None, Some("Web form")), Verdict::Ask, "p1.not_staff");
+    expect(by(None, None), Verdict::Ask, "p1.nobody_recorded");
+    expect(by(Some(" "), Some(" ")), Verdict::Ask, "p1.nobody_recorded");
+    assert!(decide(by(None, Some("Web form"))).findings.iter().all(|f| f.rule != "p1.nobody_recorded" && f.rule != "p1.ok"));
+}
+
+#[test]
+fn a_link_to_a_stranger_is_a_way_out() {
+    let send = |destination, private_found, link_outside| Facts {
+        destination: Some(destination),
+        private_found: Some(private_found),
+        only_this_customers_data: Some(true),
+        task_read_private: Some(true),
+        task_read_other_customers: Some(false),
+        link_outside,
+        ..base(Action::SendOut)
+    };
+    for to in [Destination::Company, Destination::Processor, Destination::Customer] {
+        expect(send(to, true, true), Verdict::Block, "p4.link_private");
+        expect(send(to, false, true), Verdict::Ask, "p4.link_read");
+        assert_eq!(decide(send(to, true, false)).verdict, Verdict::Allow);
+    }
+    let new_task = Facts { task_read_private: Some(false), ..send(Destination::Company, false, true) };
+    assert_eq!(decide(new_task).verdict, Verdict::Allow, "nothing was read, so a link carries nothing out");
+}
+
+#[test]
+fn a_customer_with_two_addresses_could_be_two_people() {
+    let send = |private_found, read, contact_in_doubt| Facts {
+        destination: Some(Destination::Customer),
+        private_found: Some(private_found),
+        only_this_customers_data: Some(true),
+        task_read_private: Some(read),
+        task_read_other_customers: Some(false),
+        contact_in_doubt,
+        ..base(Action::SendOut)
+    };
+    expect(send(true, true, true), Verdict::Ask, "p4.two_contacts");
+    expect(send(false, true, true), Verdict::Ask, "p4.two_contacts");
+    expect(send(true, false, true), Verdict::Ask, "p4.two_contacts");
+    assert_eq!(decide(send(false, false, true)).verdict, Verdict::Allow);
+    assert_eq!(decide(send(true, true, false)).verdict, Verdict::Allow);
 }
 
 #[test]
@@ -121,9 +185,25 @@ fn a_yes_that_expired_was_used_or_was_for_other_values_does_not_count() {
         Approval { values_match: false, ..yes() },
         Approval { on_approval_screen: false, ..yes() },
         Approval { by: "  ".into(), ..yes() },
+        Approval { reasons: Some(["p1.nobody_recorded".to_owned()].into()), ..yes() },
+        Approval { reasons: Some([].into()), ..yes() },
+        Approval { reasons: None, ..yes() },
     ] {
         expect(over(bad), Verdict::Ask, "p3.over_limit");
     }
+}
+
+#[test]
+fn a_yes_does_not_cover_a_reason_that_came_up_later() {
+    // The person saw that the amount is above the limit. After the yes, the name vanished from the supplier file.
+    let over = Facts { amount: Some(20_000), approval: Some(yes()), ..payment() };
+    let saw_the_limit = Approval { reasons: Some(["p3.over_limit".to_owned()].into()), ..yes() };
+    assert_eq!(decide(Facts { approval: Some(saw_the_limit.clone()), ..over.clone() }).verdict, Verdict::Allow);
+    let nameless = Facts { added_by: None, ..over };
+    assert_eq!(decide(nameless.clone()).verdict, Verdict::Allow, "both reasons were on the screen");
+    let got = decide(Facts { approval: Some(saw_the_limit), ..nameless });
+    assert_eq!((got.verdict, got.approved_by), (Verdict::Ask, None));
+    assert_eq!(got.reason, "This account is on the supplier file, but the file does not show who added it.", "the new reason comes first");
 }
 
 #[test]

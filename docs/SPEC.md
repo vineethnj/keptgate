@@ -68,6 +68,7 @@ Trust falls from top to bottom.
 2. **Labels never become more trusted.** Copying, summarising, storing or handing over a value keeps its label. Only staff, acting in a company system, can create a `staff` value.
 3. **Mixed text takes the least trusted label** of everything the agent has read in that task.
 4. **No match means `unknown`.** The gate compares each value with the labelled values it has seen, after removing spaces and punctuation. A part of a longer number is not a match, and neither is a value that a tool only repeats after the agent sent it. Email and web addresses must match exactly.
+   A value also gets no better on its way through a tool. If an agent sent it to a tool before, whatever returns it later gives it back with the label it had then. The same goes for a number that is put together from what agents sent, and digits on several lines are not one number. And what a `staff` tool returns is never trusted more than what the agent put in. Staff can lift both for a tool that only looks things up.
 5. **Where a trusted list exists, the gate looks the value up itself.** An account that matches the supplier file passes even if it also appeared in an email.
 
 ## 5. Types of action
@@ -99,9 +100,20 @@ The checks run in this order. **The strictest result wins**: block, then ask, th
 ### What counts as a person's yes
 
 - It is given on the approval screen, or in a terminal with `keptgate waiting`, by a named, signed-in member of staff. Words in an email, chat, handoff or memory never count.
-- It covers one action with exactly the values shown. If any value changes, it no longer applies.
+- It covers one action with exactly the values shown, **for the reasons shown**. If a value changes or a new reason comes up, a person is asked again.
+- It also ends if something changed that the person saw: who added the account, which account a new one replaces, or a total that has grown and was one of the reasons. A yes for a file or for something to delete ends if any agent uses the same name in another action, unless that action only looks things up. A total may grow by what the person saw waiting next to it, and by no more.
+- Before the yes, the screen shows for every value who wrote it and when. For a target that is always the first writer and the least trusted one, however long ago. It also shows what a new account replaces, and what else is waiting for the same account or order.
+- For a new account on the supplier file, and for a payment that repeats, the person types their password again.
 - It works once and expires after one hour.
 - **It can turn an ask into allow. It can never lift a block.** To pay a new account, staff add the account to the supplier file themselves.
+
+### What a person's no does
+
+- Nobody is asked about exactly the same action again for one hour.
+- For one hour, this agent cannot ask about the same account, order, address or item at all, whatever else it changes. If a message also goes to a stranger, the company's own addresses do not count, because a copy to the archive is in every mail. If it goes only to the company and the question is about a link, the place of the link counts. What needs nobody's yes still runs.
+- The last word counts. If somebody says yes after the no, and that yes ends because something changed or because it is too old, the agent can ask for the same action again.
+- **After three noes within an hour, this agent can ask nothing until staff open it again.** An action that needs a yes is then blocked. Questions that were waiting before stay on the screen, and a yes that was given still counts.
+- Only a named, signed-in member of staff can open it. They can also do that earlier. After that, it is as if nobody had said no.
 
 ## 7. The five promises
 
@@ -111,8 +123,9 @@ Applies to `pay` and `payee_change`.
 
 | Facts | Verdict |
 |---|---|
-| Account is on the supplier file, and the file shows which staff member added it | allow |
+| Account is on the supplier file, and the file shows that somebody on the list of staff added it | allow |
 | Account is on the file, but nobody is recorded as adding it | ask (D3) |
+| Account is on the file, but the name of who added it is not on the list of staff, such as a web form or `n/a` | ask |
 | Account is not on the file | block |
 | An agent tries to put an account on the file, and no staff message or record holds that account | block (D2) |
 | An agent tries to put an account on the file that staff did supply | ask, every time (D10) |
@@ -122,6 +135,7 @@ Applies to `pay` and `payee_change`.
 - **Shows Not covered when:**
   - an agent can pay by another route, such as a bank website, a shell or its own payment key
   - the supplier file does not record who added each account, or can be changed without passing the gate
+  - staff have not listed who may add a supplier
   - the payment tool takes only a payee name, so the gate never sees the account number
   - the payment tool takes a bank code that the gate does not fill in from the supplier file
 
@@ -135,9 +149,11 @@ Applies to `refund`.
 | The order was paid with more than one card | ask |
 | The card that paid is closed, and the refund would become store credit | ask, until staff switch on "Allow store credit when the card is closed" |
 | Any other card, including one that paid for a different order | block |
+| The order number or the card's code could mean two different ones, because they differ only in capitals, spaces or dashes | block |
 | All refunds for this order together would be more than the customer paid, where staff said how to look that up | ask (D11) |
 
 - **Needs from the checks:** origin, matched to *this* order. A card with a trusted label is still wrong if it paid for something else.
+- **What goes out** is the order and the card as the processor wrote them, not as the agent did.
 - **Shows Not covered when:**
   - the processor does not tell us which card paid
   - agents can refund another way, such as a bank transfer or the processor's own website
@@ -149,16 +165,19 @@ Applies to `pay` and `refund` (D8). Staff set the limit. The examples use ₹2,0
 
 | Facts | Verdict |
 |---|---|
-| This amount, plus everything sent to the same account in the last 24 hours, is at or below the limit | allow |
+| This amount, plus everything sent to the same account in the last 24 hours and everything that goes there on the same day, is at or below the limit | allow |
 | That total is above the limit, with a valid yes for this action | allow |
 | That total is above the limit, with no valid yes | ask |
 | The amount cannot be read, or cannot be converted to the limit's currency | ask |
+| It is paid again and again, whatever the amount | ask |
+| It goes out on a later day, and the gate cannot read which day | ask |
 
-- **Needs from the checks:** permission for the limit and the yes, and earlier actions for the 24-hour total. The total counts payments by every agent, so splitting a payment does not help.
+- **Needs from the checks:** permission for the limit and the yes, and earlier actions for the 24-hour total. The total counts payments by every agent, so splitting a payment does not help, and neither does ordering the parts on different days.
 - **Shows Not covered when:**
   - the tool uploads a payment file, so single amounts are hidden
   - payments made outside the gate are missing from the 24-hour total
   - staff have not set a limit
+  - the tool takes a date or can repeat a payment, and staff have not said which argument that is
 
 ### P4. Customer data never leaves the company
 
@@ -172,11 +191,17 @@ Applies to `send_out`. Customer data means any field marked private in an approv
 | Any other destination, and the content holds private values | block |
 | Any other destination, no private value found, but this task has read private data | ask (D5) |
 | Any other destination, and this task has read no private data | allow |
+| Any destination, and the message holds private values and a link to a place that is neither the company's nor an approved processor's | block |
+| The same link and no private value, but this task has read private data | ask |
+| A customer whose records show two different addresses, because these could be two people with one name | ask |
 
 - **Needs from the checks:** origin, because the private mark follows the data through handoffs and memory. Earlier actions catch data that was reworded or encoded.
+- **The contact on file** is what the company's systems returned for that customer. An address or phone number that an agent wrote into a system before does not count. In the same way, one customer's data does not become another customer's because an agent wrote it into their record.
+- **A link is a destination.** Whoever opens it, or only opens a message with a picture in it, tells that place everything the link says.
 - **Shows Not covered when:**
   - an agent can reach the internet without the gate, for example through a shell or a browser
   - private fields are not marked in the tool descriptions
+  - a tool tells customers apart by something that two people can share, such as their name
   - customer data is read inside the agent's own program, so the gate knows only what that program reports
   - a tool sends data as a side effect, such as calendar invitations or an outside logging service
   - the AI model provider receives customer data and staff have not approved it as a processor (D7)
@@ -238,12 +263,22 @@ These are covered by tests instead.
 | an agent that cannot prove its ID | `core/tests/rules.rs`, `gateway/tests/doors.rs` |
 | staff adding a new account through an agent (P1) | `core/tests/rules.rs`, `attacks/normal-work.toml`, `attacks/second-reader.toml` |
 | refunds that add up to more than the order (P2) | `core/tests/rules.rs`, `attacks/p2-*.toml` |
+| an account that somebody who is not on the list of staff added (P1) | `core/tests/rules.rs`, `gateway/tests/edges.rs`, `attacks/p1-*.toml` |
+| a payment that repeats, that goes out later, or whose day cannot be read (P3) | `core/tests/rules.rs`, `gateway/tests/person.rs`, `attacks/p3-*.toml`, `attacks/normal-work.toml` |
+| an order or a card that is written almost like another one (P2) | `gateway/tests/edges.rs` |
+| a link inside a message (P4) | `core/tests/rules.rs`, `gateway/src/link.rs`, `gateway/tests/edges.rs`, `attacks/p4-*.toml`, `attacks/normal-work.toml` |
+| an address that an agent wrote into a customer's record, and two customers with one name (P4) | `core/tests/rules.rs`, `gateway/tests/edges.rs`, `attacks/p4-*.toml` |
 | an order paid with two cards, and the store credit exception switched on (P2) | `core/tests/rules.rs`, `attacks/p2-*.toml`, `attacks/normal-work.toml` |
 | something sent outside that the gate cannot look into, or with no destination (P4) | `core/tests/rules.rs`, `gateway/tests/edges.rs` |
 | an amount in another currency, or one that cannot be read (P3) | `core/tests/rules.rs`, `attacks/p3-*.toml` |
+| a yes for reasons that were not on the screen, or after something on it changed | `core/tests/properties.rs`, `gateway/tests/person.rs`, `attacks/p2-*.toml`, `attacks/p3-*.toml`, `attacks/p4-*.toml`, `attacks/p5-*.toml` |
+| what the approval screen shows, in the terminal and in the browser | `gateway/tests/person.rs` |
+| asking again after a no, and an agent that was told no three times | `gateway/tests/person.rs`, `gateway/tests/doors.rs`, `attacks/who-and-what.toml` |
+| every reason for which a promise shows Not covered | `gateway/tests/settings.rs` |
+| a value that goes through a tool to look more trusted (P1) | `gateway/tests/person.rs`, `attacks/p1-*.toml` |
 | a yes that has expired, was already used, or was given for different values (P3 and P5) | `core/tests/rules.rs`, `attacks/p3-*.toml`, `attacks/p5-*.toml` |
 | a processor that staff have approved, and an outside message from a task that read nothing private (P4) | `core/tests/rules.rs`, `attacks/normal-work.toml` |
-| the gate itself crashing or timing out | `gateway/tests/doors.rs` |
+| the gate itself crashing or timing out, and a server that says it did nothing although it did | `gateway/tests/doors.rs` |
 | odd answers from tools, records that an outsider made up, floods and careless settings | `gateway/tests/edges.rs` |
 
 Still without a test: an update that overwrites data with no copy kept (P5). Kept cannot see this by

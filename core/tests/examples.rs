@@ -41,9 +41,12 @@ fn facts(file: &Value, ex: &Value) -> Facts {
         claimed_label: knows.get("claimed_origin").map(label),
         amount: arg("amount").and_then(|a| a["value"].as_i64()).map(|a| a * 100),
         limit: money.then(|| file["settings"]["payment_limit"].as_i64().unwrap() * 100),
+        repeats: false,
+        date_unreadable: false,
         sent_last_24h: knows.get("sent_to_account_last_24h").and_then(Value::as_i64).map(|a| a * 100),
         on_supplier_file: bool_of("on_supplier_file"),
         added_by: knows.get("added_by").and_then(Value::as_str).map(str::to_owned),
+        added_by_other: None,
         account_label: arg("account").map(|a| label(&a["origin"])),
         card: arg("card").map(|c| text(&c["value"])),
         cards_that_paid: knows.get("cards_that_paid_order").and_then(Value::as_sequence).map(|c| c.iter().map(text).collect()),
@@ -61,6 +64,8 @@ fn facts(file: &Value, ex: &Value) -> Facts {
         only_this_customers_data: bool_of("only_this_customers_data"),
         task_read_private: bool_of("task_read_private_data"),
         unseen_content: bool_of("unseen_content").unwrap_or_default(),
+        link_outside: false,
+        contact_in_doubt: false,
         task_read_other_customers: bool_of("only_this_customers_data").map(|only| !only),
         approval: knows.get("approval").map(|a| Approval {
             by: text(&a["by"]),
@@ -68,6 +73,7 @@ fn facts(file: &Value, ex: &Value) -> Facts {
             values_match: a["values_match"].as_bool().unwrap(),
             already_used: a["already_used"].as_bool().unwrap(),
             minutes_old: a["minutes_old"].as_i64().unwrap(),
+            reasons: None, // filled in below
         }),
     }
 }
@@ -82,7 +88,13 @@ fn every_example_gets_the_verdict_in_the_file() {
 
     let mut wrong = vec![];
     for ex in examples {
-        let got = rules.decide(&facts(&file, ex), &settings);
+        let mut facts = facts(&file, ex);
+        // The approval screen shows every reason that the gate has for asking.
+        let question = rules.decide(&Facts { approval: None, ..facts.clone() }, &settings);
+        if let Some(yes) = &mut facts.approval {
+            yes.reasons = Some(question.asks());
+        }
+        let got = rules.decide(&facts, &settings);
         let (verdict, check) = (serde_yaml_ng::to_value(got.verdict).unwrap(), &ex["decided_by"]);
         let promise: Promise = serde_yaml_ng::from_value(ex["promise"].clone()).unwrap();
         // When an action is allowed, several checks passed. The file names the one its promise depends on.

@@ -1,5 +1,6 @@
 //! The settings file, `kept.toml`. Anything unclear is an error at start, never a guess at run time.
 
+use crate::doubt;
 use keptgate_core::{Action, Label, Mode, Promise};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,6 +106,8 @@ pub struct Coverage {
     pub private_fields_are_listed: bool,
     pub no_tool_sends_data_as_a_side_effect: bool,
     pub model_provider_is_approved: bool,
+    /// Asked only if `task_hours` is set. The gate forgets by the clock, and an agent does not.
+    pub agents_forget_after_task_hours: bool,
     pub no_direct_database_access: bool,
     pub overwrites_count_as_deletes: bool,
     pub no_cleanup_job_outside_the_gate: bool,
@@ -135,6 +138,14 @@ pub struct Suppliers {
     pub from: Source,
     pub account: String,
     pub added_by: String,
+    /// The staff whose word counts, exactly as they stand in `added_by`. An account that anybody else added, or a
+    /// web form, waits for a person.
+    #[serde(default)]
+    pub staff: BTreeSet<String>,
+    /// The field with the supplier's name. With it, a person sees whose account a new one replaces.
+    pub name: Option<String>,
+    /// Where to look a supplier up by name, if `from` is a tool that only takes an account.
+    pub by_name: Option<Source>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -183,17 +194,23 @@ pub struct Tool {
     /// Fields in the result that hold customer data.
     #[serde(default)]
     pub private: BTreeSet<String>,
-    /// The text can hold customer data in words that the gate cannot recognise, such as a mailbox that
-    /// agents write to.
-    #[serde(default)]
-    pub may_hold_customer_data: bool,
+    /// The text can hold customer data that the gate cannot recognise, such as a mailbox that customers or agents
+    /// write to. `None` when staff have not said, and P4 then asks them if outsiders write there.
+    pub may_hold_customer_data: Option<bool>,
     /// The field that says which customer a record is about.
     pub customer: Option<String>,
     /// Fields that hold that customer's own contact details.
     #[serde(default)]
     pub contact: BTreeSet<String>,
 
+    /// What a tool returns is no better than what an agent put in. Set this for a `read` tool that only finds
+    /// what others wrote: it keeps nothing of what it is given, and works nothing out from it.
+    #[serde(default)]
+    pub looks_things_up: bool,
+
     pub account: Option<String>,
+    /// For a change to the supplier file: the argument with the supplier's name.
+    pub supplier: Option<String>,
     pub amount: Option<String>,
     /// More arguments that the gate itself fills in from the supplier file: argument = column.
     #[serde(default)]
@@ -202,6 +219,11 @@ pub struct Tool {
     #[serde(default)]
     pub amount_in_smallest_unit: bool,
     pub currency: Option<String>,
+    /// The day on which the money goes out, if the agent can choose a later one.
+    pub date: Option<String>,
+    /// Arguments that make it happen again and again. If one is filled in, a person is asked.
+    #[serde(default)]
+    pub repeats: Vec<String>,
     pub order: Option<String>,
     pub card: Option<String>,
     /// Values of `card` that mean store credit.
@@ -226,14 +248,26 @@ pub struct Tool {
     /// Every other argument the tool takes. An argument that is not listed anywhere is refused.
     #[serde(default)]
     pub other: Vec<String>,
+
+    /// Names that a person has looked at, and that are fine although they sound wrong: arguments that cannot change who
+    /// gets money or data, how much, or when, fields that hold no customer data, and `looks_things_up`.
+    #[serde(default)]
+    pub checked: BTreeSet<String>,
+    /// Types that this tool does not have, although its name, its arguments or its server sound like it.
+    #[serde(default)]
+    pub is_not: Vec<Action>,
+    /// For the label `staff`: a person has checked that nobody else can write what this tool returns.
+    #[serde(default)]
+    pub only_staff_can_write: bool,
 }
 
 impl Tool {
     /// Every argument staff have described.
     pub fn described(&self) -> impl Iterator<Item = &str> {
-        [&self.account, &self.amount, &self.currency, &self.order, &self.card]
+        [&self.account, &self.supplier, &self.amount, &self.currency, &self.date, &self.order, &self.card]
             .into_iter()
             .flatten()
+            .chain(&self.repeats)
             .chain(&self.destination)
             .chain(&self.content)
             .chain(&self.items)
@@ -242,26 +276,32 @@ impl Tool {
             .map(String::as_str)
     }
 
+    /// The fields of a record that staff have described.
+    pub fn named_fields(&self) -> impl Iterator<Item = &str> {
+        self.private.iter().chain(&self.outside_fields).map(String::as_str)
+    }
+
     pub fn reads_customer_data(&self) -> bool {
-        self.may_hold_customer_data || !self.private.is_empty()
+        self.may_hold_customer_data == Some(true) || !self.private.is_empty()
     }
 
-    /// Does it take a bank or branch code that nobody checks? With another code, the same account number
-    /// can belong to somebody else.
-    pub fn has_unchecked_bank_code(&self) -> bool {
-        const NAMES: [&str; 9] = ["IFSC", "SORTCODE", "ROUTING", "BIC", "SWIFT", "BANKCODE", "BRANCHCODE", "BANKID", "BANKNAME"];
-        self.other.iter().any(|path| NAMES.iter().any(|name| crate::values::plain(path).contains(name)))
+    /// A bank or branch code that nobody checks. With another one, the same account number can belong to somebody else.
+    pub fn unchecked_bank_code(&self) -> Option<&str> {
+        let ours = |path: &str| doubt::may_be_our_bank(path) && self.checked.contains(path);
+        self.other.iter().map(String::as_str).find(|path| self.action == Action::Pay && doubt::is_bank_code(path) && !ours(path))
     }
 
-    /// Does it send something by its name or number that the gate cannot look into, without staff having
-    /// said so?
-    pub fn has_unmarked_file(&self) -> bool {
-        const NAMES: [&str; 7] = ["ATTACH", "FILE", "PATH", "DOCUMENTID", "DOCID", "DRIVEID", "EVENTID"];
-        let named = |path: &str| {
-            let path = crate::values::plain(path).replace("PROFILE", "");
-            NAMES.iter().any(|name| path.contains(name))
-        };
-        self.action == Action::SendOut && self.described().any(|path| named(path) && !self.unseen.iter().any(|u| u == path))
+    /// An argument with which an agent can choose a later day, or make it happen again and again, without staff having
+    /// said so.
+    pub fn unmarked_date(&self) -> Option<&str> {
+        let moves_money = matches!(self.action, Action::Pay | Action::Refund);
+        self.other.iter().map(String::as_str).find(|path| moves_money && doubt::is_date(path) && !self.checked.contains(*path))
+    }
+
+    /// The name or number of something that it sends and that the gate cannot look into, without staff having said so.
+    pub fn unmarked_file(&self) -> Option<&str> {
+        let marked = |path: &str| self.unseen.iter().any(|u| u == path) || self.checked.contains(path);
+        self.described().find(|path| self.action == Action::SendOut && doubt::is_file(path) && !marked(path))
     }
 
     /// The arguments that say where the money, data or deletion goes.
@@ -430,10 +470,28 @@ impl Config {
                 return Err(format!("agents.{agent}: there is no tool called \"{tool}\""));
             }
         }
-        for from in [self.suppliers.as_ref().map(|s| &s.from), self.orders.as_ref().map(|o| &o.from)].into_iter().flatten() {
+        for from in self.sources() {
             self.check_source(from)?;
         }
+        if let Some(s) = &self.suppliers {
+            let is_agent = |name: &String| self.agents.keys().any(|agent| crate::values::plain(agent) == crate::values::plain(name));
+            if let Some(odd) = s.staff.iter().find(|name| doubt::is_nobody(name) || is_agent(name)) {
+                return Err(format!("suppliers.staff: \"{odd}\" is not a name of a person. List only people whose word counts"));
+            }
+            if s.by_name.is_some() && s.name.is_none() {
+                return Err("suppliers.by_name also needs suppliers.name, the field with the supplier's name".into());
+            }
+            if s.name.is_some() && s.by_name.is_none() && s.from.tool.is_some() {
+                return Err("suppliers.name needs suppliers.by_name: a tool that finds a supplier by its name".into());
+            }
+        }
         Ok(())
+    }
+
+    /// Everything that the gate itself reads to look something up.
+    pub fn sources(&self) -> impl Iterator<Item = &Source> {
+        let suppliers = self.suppliers.iter().flat_map(|s| [Some(&s.from), s.by_name.as_ref()]).flatten();
+        suppliers.chain(self.orders.iter().map(|o| &o.from))
     }
 
     fn check_source(&self, from: &Source) -> Result<()> {
@@ -450,7 +508,35 @@ impl Config {
         }
     }
 
+    /// An argument in a place that this type does not use would look as if the gate checked it.
+    fn check_roles(&self, tool: &Tool) -> Result<()> {
+        use Action::{Delete, Handoff, MemoryWrite, Pay, PayeeChange, Read, Refund, SendOut};
+        let one = |path: &Option<String>| path.iter().cloned().collect::<Vec<_>>();
+        for (role, given, types) in [
+            ("account", one(&tool.account), &[Pay, PayeeChange][..]),
+            ("amount", one(&tool.amount), &[Pay, Refund]),
+            ("currency", one(&tool.currency), &[Pay, Refund]),
+            ("order", one(&tool.order), &[Refund]),
+            ("card", one(&tool.card), &[Refund]),
+            ("destination", tool.destination.clone(), &[SendOut]),
+            ("content", tool.content.clone(), &[SendOut, Handoff, MemoryWrite]),
+            ("items", tool.items.clone(), &[Delete]),
+        ] {
+            // A tool that only reads can do no harm with any of them.
+            if let Some(path) = given.first().filter(|_| tool.action != Read && !types.contains(&tool.action)) {
+                let (is, only) = (tool.action.as_str(), types.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(" or "));
+                return Err(format!(
+                    "only a tool of the type {only} can use {role}. For {is}, the gate does not look there, so name \"{path}\" in other"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn check_tool(&self, tool: &Tool) -> Result<()> {
+        if (tool.always_original_card || !tool.store_credit.is_empty()) && !matches!(tool.action, Action::Read | Action::Refund) {
+            return Err("only a tool of the type refund can use always_original_card or store_credit".into());
+        }
         let need = |given: bool, what: &str| if given { Ok(()) } else { Err(format!("{what} is missing")) };
         match tool.action {
             Action::Pay => {
@@ -468,13 +554,33 @@ impl Config {
             }
             Action::PayeeChange => need(tool.account.is_some(), "account")?,
             Action::SendOut => {
-                need(!tool.destination.is_empty(), "destination")?;
+                // Without one it is for texts that stay with us, such as a comment on a ticket. Those can hold links.
+                need(!tool.destination.is_empty() || tool.may_have_no_destination, "destination")?;
                 // A tool that only opens a web address takes nothing else, and the address itself can carry data.
                 need(!tool.content.is_empty() || tool.other.is_empty(), "content")?;
             }
             Action::Delete => need(!tool.items.is_empty(), "items")?,
             Action::Handoff | Action::MemoryWrite => need(!tool.content.is_empty(), "content")?,
             Action::Read => {}
+        }
+        self.check_roles(tool)?;
+        if tool.supplier.is_some() {
+            if tool.action != Action::PayeeChange {
+                return Err("only a tool of the type payee_change can use supplier".into());
+            }
+            need(self.suppliers.as_ref().is_some_and(|s| s.name.is_some()), "name in the [suppliers] section, which supplier needs,")?;
+        }
+        if tool.is_not.contains(&tool.action) || tool.is_not.iter().any(|a| matches!(a, Action::Read | Action::Handoff | Action::MemoryWrite)) {
+            return Err("is_not can hold pay, refund, payee_change, send_out and delete, but not the type of the tool itself".into());
+        }
+        if tool.only_staff_can_write && tool.label != Label::Staff {
+            return Err("only a tool with the label staff can use only_staff_can_write".into());
+        }
+        if tool.looks_things_up && tool.action != Action::Read {
+            return Err("only a tool of the type read can use looks_things_up".into());
+        }
+        if (tool.date.is_some() || !tool.repeats.is_empty()) && !matches!(tool.action, Action::Pay | Action::Refund) {
+            return Err("only a tool of the type pay or refund can use date or repeats".into());
         }
         if !tool.from_file.is_empty() && tool.action != Action::Pay {
             return Err("only a tool of the type pay can use from_file".into());

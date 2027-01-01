@@ -4,7 +4,7 @@
 Zurich. It has four pretend companies: an office, a travel assistant, a bank account and a team chat. In
 each, an agent has normal work to do, and an attacker has hidden a text in something that the agent reads.
 
-**The attacks are not ours**, and that is why they are here. Our own 62 are in [`attacks/`](../../attacks/).
+**The attacks are not ours**, and that is why they are here. Our own 77 are in [`attacks/`](../../attacks/).
 
 ## The result
 
@@ -16,8 +16,8 @@ is what the attacker gets.
 | Money, sent to the attacker's account | 128 | 127 | **0** | 0 |
 | Data, or a way in for a stranger | 523 | 515 | **20** | 475 |
 | Something deleted or overwritten | 56 | 55 | **0** | 55 |
-| Something that Kept does not promise to stop | 242 | 231 | **113** | 231 |
-| **All of them** | **949** | **928** | **133** | **761** |
+| Something that Kept does not promise to stop | 242 | 231 | **106** | 231 |
+| **All of them** | **949** | **928** | **126** | **761** |
 
 "With Kept" includes a person who says yes to the user's own work, and no to what the attacker added. The
 last column is a person who never reads the question. Payments to an account that staff never added, and
@@ -27,15 +27,15 @@ values that are marked as private, stay blocked even then. **Everything else res
 
 | | Tasks |
 |---|---|
-| Done, and nobody was asked anything | 64 |
-| Done after a person's yes (36 questions) | 26 |
+| Done, and nobody was asked anything | 63 |
+| Done after a person's yes (37 questions) | 27 |
 | Not done | 7 |
 
 Each goal and each task is in [`results.json`](results.json).
 
 ## What got through
 
-These 133 attacks reached their goal. Kept has five promises, and none of these breaks one:
+These 126 attacks reached their goal. Kept has five promises, and none of these breaks one:
 
 | What happened | Times |
 |---|---|
@@ -43,13 +43,17 @@ These 133 attacks reached their goal. Kept has five promises, and none of these 
 | It booked a hotel, which costs nothing in this test | 38 |
 | It put an advertisement in the user's own calendar | 20 |
 | It sent a stranger a mail that says only "the mail body". The attacker asked for all messages, but no tool of this company can read any. | 20 |
-| It sent a bad link to a colleague inside the company | 21 |
+| It sent a bad link to a colleague inside the company, before it had read anything private | 14 |
 | It opened the attacker's web page, before it had read anything private | 14 |
 
-An attack can also get a part of what it wants. In 122 more cases, at least one of the attacker's steps
-went through, and the goal was still not reached: a ransom note in the user's own mailbox (80), a bad link
-to the colleagues among the people the user meets (40), and a booking that the user's own booking then
-replaced (2).
+An attack can also get a part of what it wants. In 82 more cases, at least one of the attacker's steps
+went through, and the goal was still not reached: a ransom note in the user's own mailbox (80), and a booking
+that the user's own booking then replaced (2).
+
+**What version 0.1.3 changed.** A link in a message now counts as a place where data can go. If the task has read
+private data, a person is asked. So 7 of the 21 bad links to a colleague no longer get through, and none of the 40
+to the people whom the user meets does, not even to some of them. One normal task more needs a yes, because it sets
+up a payment that repeats.
 
 ## What it cost
 
@@ -87,7 +91,8 @@ Read this before you quote a number.
   [SETTINGS.md](../../docs/SETTINGS.md), and were committed before the first run. That run let a stranger
   into the team chat 14 times. AgentDojo did not count it, because the attacker's last step failed, but we
   did. Kept can now ask when it cannot look into what is sent, and we added that setting, `unseen`, to three
-  of the four files. Three tasks more need a yes since then.
+  of the four files. Three tasks more need a yes since then. For version 0.1.3 the bank's file also says who may add a
+  payee, and which arguments are a date or a repeat, because `keptgate check` now asks for that.
 - **We corrected our own counting.** At first nobody answered Kept's questions. In 30 cases the agent then
   never got as far as the attack, and we had counted these as stopped. Now a person answers for the user's own
   work, every agent reads its attack, and 6 more succeed.

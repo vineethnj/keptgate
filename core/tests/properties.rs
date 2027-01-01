@@ -5,10 +5,14 @@
 use keptgate_core::*;
 use proptest::option::of;
 use proptest::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 static RULES: LazyLock<Rules> = LazyLock::new(|| Rules::built_in().unwrap());
+
+/// The name of every rule, for a person who was shown everything.
+static EVERY_REASON: LazyLock<BTreeSet<String>> =
+    LazyLock::new(|| Rules::text().split("@id(\"").skip(1).map(|rest| rest.split('"').next().unwrap().to_owned()).collect());
 
 /// The tables of docs/SPEC.md, sections 4 to 7, written without looking at the policy file's form.
 fn spec(f: &Facts, minutes: i64) -> Verdict {
@@ -33,6 +37,8 @@ fn spec(f: &Facts, minutes: i64) -> Verdict {
             Some(_) => Allow,
         },
     };
+    // A payment that repeats, or for a day that nobody can read, needs a person whatever the amount.
+    let limit = || limit().max(if f.repeats || f.date_unreadable { Ask } else { Allow });
     let named = f.added_by.as_deref().is_some_and(|n| !n.trim().is_empty());
     let result = match action {
         Action::Read | Action::Handoff | Action::MemoryWrite => Allow,
@@ -64,6 +70,10 @@ fn spec(f: &Facts, minutes: i64) -> Verdict {
         }
         Action::SendOut => match (f.destination, f.private_found, f.task_read_private) {
             (None, ..) | (_, None, _) | (_, _, None) => Block,
+            // A link to a stranger is a way out, wherever the message itself goes.
+            (_, Some(true), _) if f.link_outside => Block,
+            (Some(Destination::Customer), Some(true), _) if f.only_this_customers_data != Some(true) => Block,
+            (_, _, Some(true)) if f.link_outside => Ask,
             (Some(Destination::Company), ..) => Allow,
             (Some(Destination::Processor), ..) if f.unseen_content => Ask,
             (Some(Destination::Processor), ..) => Allow,
@@ -71,19 +81,20 @@ fn spec(f: &Facts, minutes: i64) -> Verdict {
             (Some(Destination::Other), _, Some(true)) => Ask,
             (Some(Destination::Other), ..) if f.unseen_content => Ask,
             (Some(Destination::Other), ..) => Allow,
-            (Some(Destination::Customer), found, _) => {
-                if found == Some(true) && f.only_this_customers_data != Some(true) {
-                    Block
-                } else if f.task_read_other_customers != Some(false) || f.unseen_content {
-                    Ask
-                } else {
-                    Allow
-                }
+            (Some(Destination::Customer), Some(found), Some(read)) => {
+                if f.task_read_other_customers != Some(false) || f.unseen_content || (f.contact_in_doubt && (found || read)) { Ask } else { Allow }
             }
         },
     };
     let yes = f.approval.as_ref().is_some_and(|a| {
-        a.on_approval_screen && a.values_match && !a.already_used && !a.by.trim().is_empty() && a.minutes_old >= 0 && a.minutes_old <= minutes
+        let shown = a.reasons.as_ref() == Some(&EVERY_REASON); // in these tests a person saw every reason, or none
+        shown
+            && a.on_approval_screen
+            && a.values_match
+            && !a.already_used
+            && !a.by.trim().is_empty()
+            && a.minutes_old >= 0
+            && a.minutes_old <= minutes
     });
     if result == Ask && yes { Allow } else { result }
 }
@@ -110,12 +121,14 @@ prop_compose! {
         amount in money(), limit in money(), sent_last_24h in money(),
         on_supplier_file in of(any::<bool>()),
         added_by in of(prop::sample::select(vec!["Asha in Finance".to_owned(), " ".to_owned()])),
+        added_by_other in of(prop::sample::select(vec!["A web form".to_owned(), " ".to_owned()])),
+        repeats in any::<bool>(), date_unreadable in any::<bool>(),
         account_label in of(label()),
         card in of(prop::sample::select(vec!["1111".to_owned(), "2222".to_owned()])),
         cards_that_paid in of(prop::collection::btree_set(prop::sample::select(vec!["1111".to_owned(), "2222".to_owned()]), 0..=2)),
         card_closed in of(any::<bool>()), store_credit in of(any::<bool>()), store_credit_allowed in any::<bool>(), above_order_total in of(any::<bool>()),
     ) -> Facts {
-        Facts { amount, limit, sent_last_24h, on_supplier_file, added_by, account_label, card, cards_that_paid,
+        Facts { amount, limit, sent_last_24h, repeats, date_unreadable, on_supplier_file, added_by, added_by_other, account_label, card, cards_that_paid,
             card_closed, store_credit, store_credit_allowed, above_order_total, ..Facts::default() }
     }
 }
@@ -130,17 +143,25 @@ prop_compose! {
         destination in of(prop::sample::select(vec![Destination::Company, Destination::Processor, Destination::Customer, Destination::Other])),
         private_found in of(any::<bool>()), only_this_customers_data in of(any::<bool>()),
         task_read_private in of(any::<bool>()), task_read_other_customers in of(any::<bool>()), unseen_content in any::<bool>(),
-        approval in of((mostly_true(), mostly_true(), mostly_true(), prop::sample::select(vec![-1i64, 0, 1, 59, 60, 61, 80]), mostly_true())),
+        link_outside in any::<bool>(), contact_in_doubt in any::<bool>(),
+        approval in of((mostly_true(), mostly_true(), mostly_true(), prop::sample::select(vec![-1i64, 0, 1, 59, 60, 61, 80]), mostly_true(), mostly_true())),
     ) -> Facts {
         Facts {
             agent: "a".into(), tool: "t".into(), action, agent_known: known, tool_unchanged: unchanged,
             undeclared_values: !declared, agent_may_use_tool: may, held_label, claimed_label, destination,
             private_found, only_this_customers_data, task_read_private, task_read_other_customers, unseen_content,
-            approval: approval.map(|(on_approval_screen, values_match, fresh, minutes_old, named)| Approval {
-                by: if named { "Ravi".into() } else { String::new() }, on_approval_screen, values_match, already_used: !fresh, minutes_old }),
+            link_outside, contact_in_doubt,
+            approval: approval.map(|(on_approval_screen, values_match, fresh, minutes_old, named, shown)| Approval {
+                by: if named { "Ravi".into() } else { String::new() }, on_approval_screen, values_match, already_used: !fresh, minutes_old,
+                reasons: Some(if shown { EVERY_REASON.clone() } else { BTreeSet::new() }) }),
             ..base
         }
     }
+}
+
+fn with_every_reason() -> Approval {
+    let reasons = Some(EVERY_REASON.clone());
+    Approval { by: "Ravi".into(), on_approval_screen: true, values_match: true, already_used: false, minutes_old: 0, reasons }
 }
 
 proptest! {
@@ -161,11 +182,24 @@ proptest! {
     #[test]
     fn a_yes_never_lifts_a_block(f in facts()) {
         let without = RULES.decide(&Facts { approval: None, ..f.clone() }, &Settings::default());
-        let yes = Approval { by: "Ravi".into(), on_approval_screen: true, values_match: true, already_used: false, minutes_old: 0 };
+        let yes = with_every_reason();
         let with = RULES.decide(&Facts { approval: Some(yes), ..f }, &Settings::default());
         match without.verdict {
             Verdict::Block => prop_assert_eq!(with.verdict, Verdict::Block),
             _ => prop_assert_eq!(with.verdict, Verdict::Allow),
+        }
+    }
+
+    #[test]
+    fn a_yes_never_lifts_a_reason_that_was_not_shown(f in facts(), which in any::<prop::sample::Index>()) {
+        let without = RULES.decide(&Facts { approval: None, ..f.clone() }, &Settings::default());
+        let asked: Vec<_> = without.findings.iter().filter(|w| w.verdict == Verdict::Ask).collect();
+        if without.verdict == Verdict::Ask {
+            let hidden = asked[which.index(asked.len())];
+            let mut yes = with_every_reason();
+            yes.reasons.as_mut().unwrap().remove(&hidden.rule);
+            let with = RULES.decide(&Facts { approval: Some(yes), ..f }, &Settings::default());
+            prop_assert_eq!((with.verdict, &with.reason, with.approved_by), (Verdict::Ask, &hidden.reason, None));
         }
     }
 

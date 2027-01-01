@@ -1,11 +1,13 @@
 //! What the staff screens show: the status of each promise, and the replay of past activity.
 
+use crate::config::Tool;
+use crate::doubt;
 use crate::engine::{DAY, Engine};
 use crate::store::{self, part};
-use keptgate_core::{Action, Decision, Facts, Mode, Promise, Settings, Verdict};
+use keptgate_core::{Action, Decision, Facts, Label, Mode, Promise, Settings, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -102,24 +104,28 @@ fn gaps(engine: &Engine, promise: Promise) -> Vec<String> {
         Promise::P4 => (&[Action::SendOut], "a tool that sends anything out"),
         Promise::P5 => (&[Action::Delete], "a delete tool"),
     };
-    let is_of_type = |name: &&String| config.tools.get(*name).is_some_and(|t| types.contains(&t.action));
-    let connected: Vec<&String> = config.agents.values().flatten().filter(is_of_type).collect();
+    // Every tool that some agent has. The gate's own ones are described here, and not by staff.
+    let names: BTreeSet<&String> = config.agents.values().flatten().filter(|name| !name.starts_with("kept.")).collect();
+    let all: Vec<(&String, &Tool)> = names.into_iter().filter_map(|name| Some((name, config.tools.get(name)?))).collect();
+    let connected: Vec<(&String, &Tool)> = all.iter().filter(|(_, tool)| types.contains(&tool.action)).copied().collect();
+    // A payment that the settings call something else would leave no payment tool at all.
+    let wrong_types = all.iter().flat_map(|(name, tool)| doubt::wrong_type(promise, name, tool, engine.approved.get(*name).map(|a| &a.definition)));
     if connected.is_empty() {
-        return vec![format!("No agent has {what} here, so Kept protects nothing yet.")];
+        return [format!("No agent has {what} here, so Kept protects nothing yet.")].into_iter().chain(wrong_types).collect();
     }
-    let mut why: Vec<&str> = vec![];
+    let mut why: Vec<String> = vec![];
     match engine.settings.mode(promise) {
         Mode::Enforce => {}
-        Mode::Watch => why.push("It is only being watched, so it stops nothing."),
+        Mode::Watch => why.push("It is only being watched, so it stops nothing.".into()),
     }
-    let mut need = |fine: bool, otherwise: &'static str| {
+    let mut need = |fine: bool, otherwise: &str| {
         if !fine {
-            why.push(otherwise)
+            why.push(otherwise.to_owned())
         }
     };
     let shell = "Staff have not confirmed that agents have no shell, browser or other tools outside the gate.";
     need(
-        !connected.iter().any(|name| engine.is_sdk(name)),
+        !connected.iter().any(|(name, _)| engine.is_sdk(name)),
         "A tool runs inside the agent's own program, so that program could use it without asking the gate.",
     );
     need(
@@ -130,33 +136,84 @@ fn gaps(engine: &Engine, promise: Promise) -> Vec<String> {
     match promise {
         Promise::P1 => {
             need(c.no_other_way_to_pay, "Staff have not confirmed that agents have no other way to pay.");
-            let codes = connected.iter().filter_map(|name| config.tools.get(*name)).all(|t| t.action != Action::Pay || !t.has_unchecked_bank_code());
-            need(codes, "A payment tool takes a bank code that the gate does not check. Fill it in from the supplier file, with from_file.");
+            for (name, code) in connected.iter().filter_map(|(name, t)| Some((name, t.unchecked_bank_code()?))) {
+                let ours = if doubt::may_be_our_bank(code) { " If it is about your own bank, name it in checked instead." } else { "" };
+                let code = format!(
+                    "{name} takes \"{code}\", a bank code that the gate does not check. Fill it in from the supplier file, with from_file.{ours}"
+                );
+                need(false, &code);
+            }
+            need(
+                config.suppliers.as_ref().is_none_or(|s| !s.staff.is_empty()),
+                "There is no list of the staff who may add a supplier, so every payment waits for a person. Set staff in [suppliers].",
+            );
             need(c.supplier_file_is_protected, "Staff have not confirmed that only they can change the supplier file.");
+            // Only what staff wrote can become a new account.
+            let adds_accounts = connected.iter().any(|(_, t)| t.action == Action::PayeeChange);
+            for (name, _) in all.iter().filter(|(_, t)| adds_accounts && t.label == Label::Staff && !t.only_staff_can_write) {
+                need(
+                    false,
+                    &format!(
+                        "{name} counts as written by staff. If a person has checked that nobody else can write there, set only_staff_can_write = true."
+                    ),
+                );
+            }
         }
         Promise::P2 => {
             need(
                 c.no_other_way_to_refund,
                 "Staff have not confirmed that agents have no other way to refund, such as store credit or a bank transfer.",
             );
+            // The order says what the customer paid.
+            let in_smallest = connected.iter().filter(|_| config.orders.as_ref().is_some_and(|o| o.total_in_smallest_unit));
+            in_smallest.filter_map(|(name, t)| doubt::wrong_decimals(name, t, &config.company)).for_each(|unit| need(false, &unit));
         }
         Promise::P3 => {
             need(config.limit().is_some(), "Staff have not set a payment limit.");
+            for (name, date) in connected.iter().filter_map(|(name, t)| Some((name, t.unmarked_date()?))) {
+                let date = format!(
+                    "{name} takes a date, or can pay again and again, and the gate does not look at that. Name \"{date}\" in date or repeats, or in checked if it is something else."
+                );
+                need(false, &date);
+            }
+            let in_smallest = connected.iter().filter(|(_, t)| t.amount_in_smallest_unit);
+            in_smallest.filter_map(|(name, t)| doubt::wrong_decimals(name, t, &config.company)).for_each(|unit| need(false, &unit));
             need(
                 c.all_payments_pass_the_gate,
                 "Staff have not confirmed that all agent payments pass the gate, so the daily total could be too low.",
             );
         }
         Promise::P4 => {
-            need(config.tools.values().any(|t| !t.private.is_empty()), "No tool description says which fields hold customer data.");
-            let in_program = |name: &String| engine.is_sdk(name) && config.tools.get(name).is_some_and(|t| t.reads_customer_data());
+            need(all.iter().any(|(_, t)| !t.private.is_empty()), "No tool that an agent has says which fields hold customer data.");
             need(
-                !config.agents.values().flatten().any(in_program),
+                !all.iter().any(|(name, tool)| engine.is_sdk(name) && tool.reads_customer_data()),
                 "Customer data is read inside the agent's own program, and the gate knows only what that program reports.",
             );
+            // Two people can have one name.
+            let is_name = |field: &str| crate::values::plain(field).ends_with("NAME") && !crate::values::plain(field).ends_with("USERNAME");
+            let is_shared = |t: &Tool, c: &String| t.private.contains(c) && !t.contact.contains(c) && !doubt::is_a_number(c);
+            let by_name = |t: &Tool| t.customer.as_ref().is_some_and(|c| !t.checked.contains(c) && (is_name(c) || is_shared(t, c)));
+            need(
+                !config.tools.values().any(by_name),
+                "A tool tells customers apart by a private field such as their name, and two people can share that. Use a customer number, or name the field in checked if nobody shares it.",
+            );
             need(c.private_fields_are_listed, "Staff have not confirmed that every private field is listed.");
-            let files = connected.iter().filter_map(|name| config.tools.get(*name)).any(|t| t.has_unmarked_file());
-            need(!files, "A tool can send a file that the gate cannot look into. List that argument in unseen.");
+            for (name, file) in connected.iter().filter_map(|(name, t)| Some((name, t.unmarked_file()?))) {
+                let file = format!(
+                    "With \"{file}\", {name} can send a file that the gate cannot look into. List that argument in unseen, or in checked if it is something else."
+                );
+                need(false, &file);
+            }
+            // A customer's own mail holds their number too, and it has no fields that say so.
+            let open = |t: &Tool| t.label <= Label::Customer && t.private.is_empty() && t.may_hold_customer_data.is_none();
+            let open: Vec<&str> = all.iter().filter(|(_, t)| open(t)).map(|(name, _)| name.as_str()).collect();
+            need(
+                open.is_empty(),
+                &format!(
+                    "Outsiders write what {} returns, so customer data can be in it, and the gate would not know. Set may_hold_customer_data to true, or to false if no customer or agent can write there.",
+                    open.join(" or ")
+                ),
+            );
             need(
                 c.no_tool_sends_data_as_a_side_effect,
                 "Staff have not confirmed that no tool sends data as a side effect, such as a calendar invitation.",
@@ -165,6 +222,11 @@ fn gaps(engine: &Engine, promise: Promise) -> Vec<String> {
                 c.model_provider_is_approved,
                 "The company that runs the AI model sees customer data, and staff have not approved it as a processor.",
             );
+            need(
+                config.gate.task_hours.is_none() || c.agents_forget_after_task_hours,
+                "With task_hours, the gate forgets after some hours that an agent has read customer data. An agent that still remembers it could then send it out in other words. Take task_hours out, or let staff confirm that the agents start with an empty memory by then.",
+            );
+            doubt::shared_places(&config.company, &config.processors).iter().for_each(|place| need(false, place));
         }
         Promise::P5 => {
             need(c.no_direct_database_access, "Staff have not confirmed that agents have no direct access to a database.");
@@ -172,14 +234,72 @@ fn gaps(engine: &Engine, promise: Promise) -> Vec<String> {
             need(c.no_cleanup_job_outside_the_gate, "Staff have not confirmed that no cleanup job removes data by itself.");
         }
     }
-    let mut why: Vec<String> = why.into_iter().map(str::to_owned).collect();
-    if c.confirmed_by.trim().is_empty() || c.confirmed_on.trim().is_empty() {
-        why.push("Nobody has put their name and a date on the coverage list.".into());
+    why.extend(wrong_types);
+    why.extend(connected.iter().flat_map(|(name, tool)| doubt::not_looked_at(promise, name, tool)));
+    why.extend(all.iter().filter_map(|(name, tool)| never_seen(engine, promise, name, tool)));
+    why.extend(all.iter().filter_map(|(name, tool)| not_listed(engine, promise, name, tool)));
+    if matches!(promise, Promise::P1 | Promise::P4) {
+        why.extend(all.iter().filter_map(|(name, tool)| doubt::keeps_things(name, tool, engine.approved.get(*name).map(|a| &a.definition))));
     }
-    if let Some(problem) = engine.trouble() {
-        why.push(problem);
-    }
+    why.extend(old_list(engine, &all));
+    why.extend(engine.trouble());
     why
+}
+
+/// A field that no record ever had. Then the settings call it something else than the tool does.
+fn never_seen(engine: &Engine, promise: Promise, name: &str, tool: &Tool) -> Option<String> {
+    let (fields, matters) = match promise {
+        // Without the right name, what an outsider wrote would count as from staff.
+        Promise::P1 if tool.label == Label::Staff => (&tool.outside_fields, "What stands there under another name counts as from staff"),
+        Promise::P4 => (&tool.private, "If it has another name, the gate does not know that this is customer data"),
+        _ => return None,
+    };
+    let seen = match engine.store().fields_of(name, &tool.named_fields().collect::<Vec<_>>()) {
+        Ok(None) => return None, // nothing came back yet
+        Ok(Some(seen)) => seen,
+        Err(why) => return Some(format!("It is not known which fields {name} has: {why}.")),
+    };
+    let missing: Vec<String> = fields.iter().filter(|f| !seen.contains(*f) && !tool.checked.contains(*f)).map(|f| format!("\"{f}\"")).collect();
+    let missing = Some(missing.join(" or ")).filter(|m| !m.is_empty())?;
+    Some(format!("No record from {name} ever had a field {missing}. {matters}. If the name is right, add it to checked."))
+}
+
+/// Fields in the records of this tool that sound like the data of a person, although the settings do not say so.
+fn not_listed(engine: &Engine, promise: Promise, name: &str, tool: &Tool) -> Option<String> {
+    // Everything from such a tool counts as customer data already.
+    if promise != Promise::P4 || tool.may_hold_customer_data == Some(true) {
+        return None;
+    }
+    let seen = engine.store().fields_of(name, &tool.named_fields().collect::<Vec<_>>()).ok()??; // the reason before this one speaks of errors
+    let open = |field: &&String| doubt::is_personal(field) && !tool.private.contains(*field) && !tool.checked.contains(*field);
+    let open: Vec<String> = seen.iter().filter(open).map(|field| format!("\"{field}\"")).collect();
+    let open = Some(open.join(" and ")).filter(|open| !open.is_empty())?;
+    Some(format!(
+        "Records from {name} have {open}, and the gate does not know that this is customer data. Name it in private, or in checked if it is none."
+    ))
+}
+
+/// Has a named person looked at the coverage list, and has nothing changed since?
+fn old_list(engine: &Engine, all: &[(&String, &Tool)]) -> Option<String> {
+    let c = &engine.config.coverage;
+    if c.confirmed_by.trim().is_empty() || c.confirmed_on.trim().is_empty() {
+        return Some("Nobody has put their name and a date on the coverage list.".into());
+    }
+    let Some(day) = crate::values::day(&c.confirmed_on) else {
+        return Some("The date on the coverage list is not a date. Write confirmed_on like 2027-02-01.".into());
+    };
+    // Somewhere on earth it is tomorrow already, and somewhere else it is still yesterday.
+    let today = engine.now().div_euclid(DAY);
+    if day > today + 1 {
+        return Some("The date on the coverage list lies in the future.".into());
+    }
+    if day < today - 366 {
+        return Some("The coverage list was confirmed more than a year ago. Look through it again, and change confirmed_on.".into());
+    }
+    let looked_until = (day + 1) * DAY + DAY / 2;
+    let in_use = |name: &&String| all.iter().any(|(one, _)| one == name) || engine.lookups().any(|one| one == *name);
+    let newer = engine.approved.iter().filter(|(name, tool)| in_use(name) && tool.approved_at >= looked_until).map(|(name, _)| name).next()?;
+    Some(format!("{newer} was approved after somebody confirmed the coverage list. Look through the list again, and change confirmed_on."))
 }
 
 /// The rules to try out on past activity.
@@ -214,6 +334,11 @@ pub fn replay(engine: &Engine, trial: &Trial) -> Result<Value, String> {
         let mut facts = p.facts;
         facts.limit = facts.limit.and(limit).or(facts.limit);
         facts.store_credit_allowed = trial.allow_store_credit_when_card_closed.unwrap_or(facts.store_credit_allowed);
+        // A person said yes to this. With the new settings they would have been shown the new reasons as well.
+        if let Some(mut yes) = facts.approval.take() {
+            yes.reasons = Some(engine.rules.decide(&facts, &settings).asks());
+            facts.approval = Some(yes);
+        }
         let new = engine.rules.decide(&facts, &settings);
         let was = p.decision.verdict;
         if new.verdict == was {

@@ -37,6 +37,11 @@ impl Address {
         (name_ok && host_ok(&host)).then(|| Address { whole: text.to_ascii_lowercase(), host })
     }
 
+    /// The mail address, or the place that a web address leads to, in small letters.
+    pub fn whole(&self) -> &str {
+        &self.whole
+    }
+
     /// Is this address on a list? An entry is a full address, a domain, or `*.domain`.
     pub fn is(&self, entry: &str) -> bool {
         let entry = entry.trim().to_ascii_lowercase();
@@ -58,6 +63,23 @@ pub fn contact(text: &str) -> Option<String> {
     let phone = text.chars().all(|c| c.is_ascii_digit() || "+-(). ".contains(c));
     let digits = plain(text);
     (phone && (7..=15).contains(&digits.len())).then_some(digits)
+}
+
+/// Every email address in a text, with the name of the place also in the form that computers use for letters
+/// outside the alphabet.
+pub fn people(text: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for word in text.split(|c: char| c.is_whitespace() || ",;:<>()[]{}\"'|=&/?".contains(c)) {
+        let Some((name, host)) = word.rsplit_once('@').filter(|(name, host)| !name.is_empty() && !host.is_empty()) else { continue };
+        let host = host.trim_end_matches(|c: char| !c.is_alphanumeric());
+        found.insert(format!("{name}@{host}"));
+        if !host.is_ascii()
+            && let Some(plain) = reqwest::Url::parse(&format!("https://{host}")).ok().as_ref().and_then(|url| url.host_str())
+        {
+            found.insert(format!("{name}@{plain}"));
+        }
+    }
+    found
 }
 
 /// Addresses written after a line break in the style of an email header, or of a guest in a calendar file.

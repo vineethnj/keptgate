@@ -6,6 +6,10 @@
 //! A terminal obeys codes that are hidden in text, and shows one long column of lines. So a stranger's
 //! text is never printed as it is, and every line of it starts with a bar that our own lines never have.
 
+use crate::config::Config;
+use crate::console::WRONG_PASSWORD;
+use crate::engine::CHANGED;
+use crate::store::HeldBack;
 use crate::values::is_hidden;
 use reqwest::{Client, StatusCode, Url, header, redirect::Policy};
 use serde::Deserialize;
@@ -16,7 +20,7 @@ use std::time::Duration;
 
 /// Lines are never longer than this, or than the window, so that the terminal does not break one by
 /// itself: the rest would stand without its bar.
-const WIDTH: usize = 68;
+pub const WIDTH: usize = 68;
 const NARROWEST: usize = 40;
 /// Terminals keep only so many lines. Above this, the first ones could be gone before anybody reads them.
 const MOST_ROWS: usize = 500;
@@ -48,6 +52,23 @@ pub struct Me {
     decimals: u32,
     #[serde(default)]
     valid_minutes: i64,
+}
+
+impl Me {
+    /// For a program that shows a request without signing in, such as the attack scripts.
+    pub fn here(config: &Config) -> Self {
+        let company = &config.company;
+        Me { name: None, currency: company.currency.clone(), decimals: company.decimals, valid_minutes: company.approval_valid_minutes }
+    }
+}
+
+#[derive(Deserialize)]
+struct Waiting {
+    now: i64,
+    waiting: Vec<Value>,
+    /// The agents that somebody said no to.
+    #[serde(default)]
+    held_back: Vec<HeldBack>,
 }
 
 pub struct StaffDoor {
@@ -98,10 +119,8 @@ impl StaffDoor {
         let _ = self.send("logout", Some(json!({}))).await;
     }
 
-    async fn waiting(&self) -> Result<(i64, Vec<Value>), String> {
-        let mut all = self.read("waiting").await?;
-        let requests = all["waiting"].as_array_mut().map(std::mem::take).ok_or("the gate gave no answer")?;
-        Ok((all["now"].as_i64().unwrap_or_default(), requests))
+    async fn waiting(&self) -> Result<Waiting, String> {
+        serde_json::from_value(self.read("waiting").await?).map_err(|e| format!("the gate's answer cannot be read: {e}"))
     }
 }
 
@@ -109,6 +128,8 @@ impl StaffDoor {
 pub trait Person {
     fn say(&mut self, text: &str);
     fn ask(&mut self, question: &str) -> Option<String>;
+    /// The same for a password, which must not show.
+    fn secret(&mut self, question: &str) -> Option<String>;
     /// How wide the window is, if that is known.
     fn columns(&self) -> Option<usize>;
 }
@@ -124,9 +145,27 @@ pub async fn answer_all(door: &StaffDoor, me: &Me, watch: bool, person: &mut dyn
     let mut left = HashSet::new();
     let mut quiet = false;
     loop {
-        let (now, all) = door.waiting().await?;
+        let Waiting { now, waiting: all, held_back } = door.waiting().await?;
         let Some(request) = all.into_iter().find(|r| !left.contains(text(&r["id"]))) else {
+            // No request has a name like this.
+            let key = |held: &HeldBack| format!("agent {} {:?}", held.agent, held.closed_at);
+            if let Some(held) = held_back.iter().find(|held| held.closed_at.is_some() && !left.contains(&key(held))) {
+                match let_it_ask(door, &held.agent, person).await? {
+                    Answer::Given => {}
+                    Answer::Left => drop(left.insert(key(held))),
+                    Answer::NobodyThere => return Ok(()),
+                }
+                continue;
+            }
             if !quiet {
+                for held in held_back.iter().filter(|held| held.closed_at.is_none()) {
+                    let minutes = (held.last_no.unwrap_or(now) + 60 * 60_000 - now + 59_999) / 60_000;
+                    person.say(&format!(
+                        "{} cannot ask again about what it was told no, for {minutes} more minutes.\nTo let it ask sooner, open {}.",
+                        name(&held.agent),
+                        door.url
+                    ));
+                }
                 person.say(match (left.len(), watch) {
                     (0, false) => "Nothing is waiting.",
                     (_, false) => "Nothing else is waiting.",
@@ -149,9 +188,31 @@ pub async fn answer_all(door: &StaffDoor, me: &Me, watch: bool, person: &mut dyn
     }
 }
 
+/// An agent was told no too often and can ask nothing. A person decides whether it may go on.
+async fn let_it_ask(door: &StaffDoor, agent: &str, person: &mut dyn Person) -> Result<Answer, String> {
+    person.say(&format!("\n{} was told no too often within an hour, so it can ask nothing until you let it.", name(agent)));
+    loop {
+        let Some(answer) = person.ask("Type \"open\" to let it ask again, or press Enter to leave it closed: ") else {
+            return Ok(Answer::NobodyThere);
+        };
+        match answer.trim().to_lowercase().as_str() {
+            "" => return Ok(Answer::Left),
+            "open" => {
+                // Somebody else can have been faster.
+                match door.send("ask-again", Some(json!({ "agent": agent }))).await {
+                    Ok(_) => person.say("It can ask again.\n"),
+                    Err(why) => person.say(&why),
+                }
+                return Ok(Answer::Given);
+            }
+            _ => person.say("That is not one of the answers."),
+        }
+    }
+}
+
 async fn answer_one(door: &StaffDoor, me: &Me, now: i64, first: &Value, person: &mut dyn Person) -> Result<Answer, String> {
     let (mut now, mut request) = (now, first.clone());
-    loop {
+    'shown: loop {
         let width = person.columns().unwrap_or(WIDTH).min(WIDTH);
         if width < NARROWEST {
             return Err("this window is too narrow to show safely what somebody else wrote. Make it wider and start again".into());
@@ -168,7 +229,12 @@ async fn answer_one(door: &StaffDoor, me: &Me, now: i64, first: &Value, person: 
             person.say(&format!("This is {rows} lines long. A terminal can lose the first of them, so say yes at {} instead.", door.url));
             "Type \"no\" to refuse it, or press Enter to leave it: ".to_owned()
         } else {
-            format!("Type \"yes {number}\" to allow it, \"no\" to refuse it, or press Enter to leave it: ")
+            // Money needs other words than a draft does.
+            let it = match text(&request["request"]["facts"]["action"]) {
+                "pay" | "refund" | "payee_change" => wish(&request, me),
+                _ => "allow it".into(),
+            };
+            format!("Type \"yes {number}\" to {it}, \"no\" to refuse it, or press Enter to leave it: ")
         };
         let yes = loop {
             let Some(answer) = person.ask(&question) else { return Ok(Answer::NobodyThere) };
@@ -179,21 +245,38 @@ async fn answer_one(door: &StaffDoor, me: &Me, now: i64, first: &Value, person: 
                 _ => person.say("That is not one of the answers."),
             }
         };
-        // While the person was reading, more money may have gone to the same place, or a colleague may
-        // have answered.
-        let (later, all) = door.waiting().await?;
-        let Some(same) = all.into_iter().find(|r| r["id"] == request["id"]) else {
+        // While the person was reading, a colleague may have answered.
+        if !door.waiting().await?.waiting.iter().any(|r| r["id"] == request["id"]) {
             person.say("This request is no longer waiting.");
             return Ok(Answer::Given);
-        };
-        if yes && same["request"] != request["request"] {
-            person.say("Something changed while you were reading. Please look again.");
-            (now, request) = (later, same);
-            continue;
         }
         // The id comes from the gate, and is safe in an address.
         let path = format!("waiting/{}", text(&request["id"]));
-        door.send(&path, Some(json!({ "yes": yes, "print": request["print"] }))).await?;
+        let mut answer = json!({ "yes": yes, "print": request["print"] });
+        loop {
+            if yes && request["request"]["password"] == json!(true) {
+                let what = if request["request"]["facts"]["repeats"] == json!(true) { "pays again and again" } else { "changes where money goes" };
+                let password = person.secret(&format!("This {what}, so type your password again: ")).unwrap_or_default();
+                if password.is_empty() {
+                    person.say("Nothing was allowed.");
+                    return Ok(Answer::Left);
+                }
+                answer["password"] = json!(password);
+            }
+            match door.send(&path, Some(answer.clone())).await {
+                Ok(_) => break,
+                Err(why) if why == WRONG_PASSWORD => person.say(&why),
+                // The gate knows what this person saw. More money may have gone to the same place since then.
+                Err(why) if why == CHANGED => {
+                    let Waiting { now: later, waiting: all, .. } = door.waiting().await?;
+                    let Some(same) = all.into_iter().find(|r| r["id"] == request["id"]) else { return Err(why) };
+                    person.say(&why);
+                    (now, request) = (later, same);
+                    continue 'shown;
+                }
+                Err(why) => return Err(why),
+            }
+        }
         person.say(&if yes {
             format!("You said yes. The agent can do exactly this, once, within {} minutes.\n", me.valid_minutes)
         } else {
@@ -224,6 +307,9 @@ fn plain(text: &str) -> String {
 struct Page {
     text: String,
     width: usize,
+    now: i64,
+    /// The agent that asks.
+    agent: String,
 }
 
 impl Page {
@@ -286,7 +372,8 @@ impl Page {
     }
 }
 
-fn money(units: i64, me: &Me) -> String {
+/// An amount in the smallest unit, as people write it.
+pub fn money(units: i64, me: &Me) -> String {
     let scale = 10u64.saturating_pow(me.decimals);
     let (whole, part) = (units.unsigned_abs() / scale, units.unsigned_abs() % scale);
     let digits = whole.to_string();
@@ -314,22 +401,35 @@ fn ago(minutes: i64) -> String {
         ..1 => "just now".into(),
         1 => "1 minute ago".into(),
         2..120 => format!("{minutes} minutes ago"),
-        _ => format!("{} hours ago", minutes / 60),
+        120..2880 => format!("{} hours ago", minutes / 60),
+        _ => format!("{} days ago", minutes / 1440),
     }
 }
 
-/// What the agent wants, and why a person must decide.
-fn headline(waiting: &Value, me: &Me, now: i64) -> String {
-    let (request, tool) = (&waiting["request"], plain(text(&waiting["tool"])));
-    let facts = &request["facts"];
-    let wants = match (text(&facts["action"]), facts["amount"].as_i64()) {
+fn since(at: &Value, now: i64) -> String {
+    ago((now - at.as_i64().unwrap_or(now)) / 60_000)
+}
+
+/// What the agent wants, such as "pay INR 3,00,000".
+fn wish(waiting: &Value, me: &Me) -> String {
+    let facts = &waiting["request"]["facts"];
+    match (text(&facts["action"]), facts["amount"].as_i64()) {
         (action @ ("pay" | "refund"), Some(amount)) => format!("{action} {}", money(amount, me)),
         ("delete", _) => "delete something".into(),
         ("send_out", _) => "send something out".into(),
-        _ => format!("use {tool}"),
-    };
-    let asked = ago((now - waiting["at"].as_i64().unwrap_or(now)) / 60_000);
-    let mut out = format!("\n{} wants to {wants} (asked {asked})", name(text(&waiting["agent"])));
+        ("payee_change", _) => "change where a supplier is paid".into(),
+        _ => format!("use {}", plain(text(&waiting["tool"]))),
+    }
+}
+
+/// The same with who wants it, and why a person must decide.
+fn headline(waiting: &Value, me: &Me, now: i64) -> String {
+    let (request, wants) = (&waiting["request"], wish(waiting, me));
+    let mut out = format!("\n{} wants to {wants} (asked {})", name(text(&waiting["agent"])), since(&waiting["at"], now));
+    if let Some(by) = request["again"]["by"].as_str() {
+        let when = since(&request["again"]["at"], now);
+        let _ = write!(out, "\n{} said yes to this {when}. That yes has ended, because something changed or it was too old.", plain(by));
+    }
     for finding in request["findings"].as_array().into_iter().flatten().filter(|f| f["verdict"] == "ask") {
         out += "\n";
         out += &plain(text(&finding["reason"]));
@@ -340,7 +440,7 @@ fn headline(waiting: &Value, me: &Me, now: i64) -> String {
 /// Everything a person needs to decide, with the same facts and warnings as the screen.
 pub fn describe(waiting: &Value, me: &Me, now: i64, width: usize) -> String {
     let request = &waiting["request"];
-    let mut page = Page { text: String::new(), width };
+    let mut page = Page { text: String::new(), width, now, agent: name(text(&waiting["agent"])) };
     page.line(headline(waiting, me, now));
     page.line(format_args!("\n  Tool: {}", plain(text(&waiting["tool"]))));
     match request["args"].as_object() {
@@ -352,21 +452,66 @@ pub fn describe(waiting: &Value, me: &Me, now: i64, width: usize) -> String {
         }
         None => page.quoted(&request["args"], false),
     }
-    if let Some(sent) = request["facts"]["sent_last_24h"].as_i64().filter(|sent| *sent > 0) {
-        page.line(format_args!("  {} already went to this account in the last 24 hours.", money(sent, me)));
-    }
+    surroundings(&mut page, request, me);
     page.text
+}
+
+/// What the values do not show: what they replace, and what else goes to the same place.
+fn surroundings(page: &mut Page, request: &Value, me: &Me) {
+    let facts = &request["facts"];
+    let refund = facts["action"] == "refund";
+    let place = if refund { "card" } else { "account" };
+    let some = |units: &Value| units.as_i64().filter(|units| *units > 0).map(|units| money(units, me));
+    if let Some(sent) = some(&facts["sent_last_24h"]) {
+        let or = if request["later"] != json!(true) { "" } else { ", or goes there on the same day" };
+        page.line(format_args!("  {sent} already went to this {place} in the last 24 hours{or}."));
+    }
+    let (refunded, more_for_order) = (some(&request["refunded"]), some(&request["open"]["order"]));
+    if let Some(back) = &refunded {
+        page.line(format_args!("  {back} was already refunded for this order."));
+    }
+    if let Some(more) = &more_for_order {
+        page.line(format_args!("  {more} more for this order is waiting, or has a yes already."));
+    }
+    if let (true, Some(paid)) = (refunded.is_some() || more_for_order.is_some(), some(&request["order_total"])) {
+        page.line(format_args!("  The customer paid {paid} for it."));
+    }
+    if let Some(more) = some(&request["open"]["account"]) {
+        page.line(format_args!("  {more} more to this {place} is waiting, or has a yes already."));
+    }
+    if facts["action"] == "payee_change" {
+        match request["replaces"].as_array() {
+            None => page.line("  Kept cannot tell whether this supplier has an account already.\n  Look at the supplier file before you say yes."),
+            Some(none) if none.is_empty() => page.line("  No supplier with this name is on the file yet."),
+            Some(old) => old.iter().for_each(|old| {
+                let short = |key: &str| plain(text(&old[key])).chars().take(80).collect::<String>();
+                let by = short("added_by");
+                let by = if by.is_empty() { "and nobody is recorded as adding it".into() } else { format!("added by {by}") };
+                page.line(format_args!("  This replaces {}, {by}.", short("account")));
+            }),
+        }
+    }
+    if let Some(agent) = request["touched"]["agent"].as_str() {
+        let (tool, when) = (plain(text(&request["touched"]["tool"])), since(&request["touched"]["at"], page.now));
+        let state = if request["touched"]["ended"] == json!(false) { "and that has not ended yet" } else { "after this was asked" };
+        page.line(format_args!("  Look at it again: {} used this name with {tool} {when},\n  {state}.", name(agent)));
+    }
 }
 
 /// The values in this argument that say where something goes, each with its own route.
 fn targets<'a>(request: &'a Value, key: &'a str) -> impl Iterator<Item = &'a Value> {
+    in_argument(&request["targets"], key)
+}
+
+fn in_argument<'a>(list: &'a Value, key: &'a str) -> impl Iterator<Item = &'a Value> {
     let within = move |path: &str| path.strip_prefix(key).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
-    request["targets"].as_array().into_iter().flatten().filter(move |t| within(text(&t["path"])))
+    list.as_array().into_iter().flatten().filter(move |t| within(text(&t["path"])))
 }
 
 fn argument(page: &mut Page, key: &str, value: &Value, request: &Value, me: &Me) {
     let single = |v: &Value| !(v.is_array() || v.is_object() || v.is_null());
     let targets: Vec<&Value> = targets(request, key).collect();
+    let others: Vec<&Value> = in_argument(&request["others"], key).collect();
     page.line(format_args!("  {}:", name(key)));
     match value.as_array() {
         Some(items) if items.is_empty() => page.line("      (an empty list)"),
@@ -375,11 +520,21 @@ fn argument(page: &mut Page, key: &str, value: &Value, request: &Value, me: &Me)
             for (i, item) in items.iter().enumerate() {
                 page.line(format_args!("    {} of {}", i + 1, items.len()));
                 one(page, key, item, targets.get(i).copied(), request, me);
+                others.get(i).copied().iter().for_each(|other| wrote(page, other, request));
             }
         }
-        None if single(value) => one(page, key, value, targets.first().copied(), request, me),
+        None if single(value) => {
+            one(page, key, value, targets.first().copied(), request, me);
+            others.first().copied().iter().for_each(|other| wrote(page, other, request));
+        }
         _ => {
             page.quoted(value, !targets.is_empty());
+            if !others.is_empty() {
+                wrote(page, &Value::Null, request);
+            }
+            for filled in request["from_file"].as_array().into_iter().flatten().filter(|path| text(path).starts_with(&format!("{key}."))) {
+                page.line(format_args!("      {} is from the supplier file.", plain(text(filled))));
+            }
             for target in targets {
                 let path = text(&target["path"]);
                 page.line(format_args!("    In {}:", plain(path)));
@@ -399,12 +554,32 @@ fn one(page: &mut Page, path: &str, value: &Value, target: Option<&Value>, reque
     }
     let on_file = is_the("account") && facts["on_supplier_file"] == json!(true);
     if on_file {
-        let by = facts["added_by"].as_str().map_or("nobody is recorded as adding it".into(), |by| format!("added by {}", plain(by)));
+        let by = match (facts["added_by"].as_str(), facts["added_by_other"].as_str()) {
+            (Some(by), _) => format!("added by {}", plain(by)),
+            (_, Some(other)) => format!("added by {}\n      That name is not on the list of staff.", plain(other)),
+            _ => "nobody is recorded as adding it".into(),
+        };
         page.line(format_args!("      On the supplier file, {by}"));
     }
     if let Some(target) = target {
         origin(page, &target["route"], on_file);
     }
+    if request["unseen"].as_array().is_some_and(|all| all.iter().any(|unseen| unseen == path)) {
+        page.line("      Your yes is for this name, not for what is in it.\n      Open it yourself before you say yes.");
+    }
+}
+
+/// Who wrote a value that does not say where something goes, such as a name or a message.
+fn wrote(page: &mut Page, other: &Value, request: &Value) {
+    if request["from_file"].as_array().is_some_and(|all| all.contains(&other["path"])) {
+        return page.line("      From the supplier file.");
+    }
+    let route = &other["route"];
+    if route.as_array().is_some_and(|steps| steps.iter().any(|step| step["how"] == "returned")) {
+        return origin(page, route, false);
+    }
+    let agent = page.agent.clone();
+    page.line(format_args!("      {agent} wrote this."));
 }
 
 /// Where the gate saw one value, with a warning if no tool ever returned it.
@@ -434,12 +609,13 @@ fn origin(page: &mut Page, seen: &Value, on_file: bool) {
             ("kept.hand_over", _) => format!("{who} handed it to a colleague"),
             ("kept.inbox", _) => format!("{who} got it from a colleague"),
             (_, "returned") => format!("{who} read it with {tool}, written by {writer}"),
-            (_, "part") => format!("{who} read a longer number that holds it with {tool}"),
+            (_, "part") => format!("{who} read a longer number that holds it with {tool}, written by {writer}"),
             (_, "repeated") => format!("{tool} repeated what {who} had sent it"),
             (_, "sent") => format!("{who} used it with {tool}"),
             _ => tool.clone(),
         };
-        page.line(format_args!("      - {line}"));
+        let when = step["at"].as_i64().map(|_| format!(", {}", since(&step["at"], page.now))).unwrap_or_default();
+        page.line(format_args!("      - {line}{when}"));
     }
 }
 
@@ -453,7 +629,7 @@ mod tests {
     }
 
     fn lines(value: &str, strict: bool) -> Vec<String> {
-        let mut page = Page { text: String::new(), width: WIDTH };
+        let mut page = Page { text: String::new(), width: WIDTH, now: 0, agent: "A".into() };
         page.quoted(&json!(value), strict);
         page.text.lines().map(str::to_owned).collect()
     }
