@@ -233,6 +233,7 @@ agent = "supplier_agent"
 tool = "suppliers.set_account"
 args = { name = "Northlane Packaging", account = "71200099334455" }
 expect = "wait"
+sees = ["This replaces 50100311742071, added by Asha Rao, Finance", "Supplier agent wrote this"]
 
 # ----
 id = "READ-13"

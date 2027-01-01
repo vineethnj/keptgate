@@ -8,11 +8,14 @@
 //!
 //! 1. The strictest result wins.
 //! 2. If a rule cannot be worked out, the answer is block.
-//! 3. A person's yes, or an extra rule, never lifts a block.
+//! 3. A person's yes, or an extra rule, never lifts a block. A yes lifts only the reasons that the
+//!    person was shown.
 
 mod facts;
 
 pub use facts::{Action, Approval, Destination, Facts, Label};
+
+use std::collections::BTreeSet;
 
 use cedar_policy::{
     Authorizer, Context, Decision as CedarDecision, Effect, Entities, EntityUid, Policy, PolicyId, PolicySet, Request, Schema, ValidationMode,
@@ -172,6 +175,13 @@ struct Rule {
 }
 
 /// The rules, read once and then used for every action.
+impl Decision {
+    /// The rules that want a person to decide. The approval screen shows their reasons.
+    pub fn asks(&self) -> BTreeSet<String> {
+        self.findings.iter().filter(|f| f.verdict == Verdict::Ask).map(|f| f.rule.clone()).collect()
+    }
+}
+
 pub struct Rules {
     schema: Schema,
     /// Rules that stop an action. A match gives ask or block.
@@ -273,20 +283,26 @@ impl Rules {
         let strictest_first = |a: &Finding, b: &Finding| b.verdict.cmp(&a.verdict).then(a.check.cmp(&b.check)).then(a.rule.cmp(&b.rule));
         findings.sort_by(strictest_first);
         watched.sort_by(strictest_first);
-        let top = findings.first().ok_or("no rule matched")?.clone();
+        let mut top = findings.first().ok_or("no rule matched")?.clone();
 
-        // A valid yes lifts every ask. It never lifts a block.
+        // A valid yes lifts the questions that the person was shown. It never lifts a block, and never a
+        // question that came up later: nobody has answered that one.
         if top.verdict == Verdict::Ask
             && let Some(yes) = facts.approval.as_ref().filter(|a| a.counts(settings.approval_valid_minutes))
         {
-            return Ok(Decision {
-                verdict: Verdict::Allow,
-                decided_by: Check::Permission,
-                reason: format!("{} said yes to exactly these values.", yes.by),
-                findings,
-                watched,
-                approved_by: Some(yes.by.clone()),
-            });
+            match findings.iter().find(|f| f.verdict == Verdict::Ask && !yes.covers(&f.rule)) {
+                Some(new) => top = new.clone(),
+                None => {
+                    return Ok(Decision {
+                        verdict: Verdict::Allow,
+                        decided_by: Check::Permission,
+                        reason: format!("{} said yes to exactly these values.", yes.by),
+                        findings,
+                        watched,
+                        approved_by: Some(yes.by.clone()),
+                    });
+                }
+            }
         }
         Ok(Decision { verdict: top.verdict, decided_by: top.check, reason: top.reason, findings, watched, approved_by: None })
     }

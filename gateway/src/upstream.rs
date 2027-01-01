@@ -111,7 +111,7 @@ impl Upstream {
             if let Some(cursor) = &cursor {
                 params.insert("cursor".into(), cursor.clone());
             }
-            let page = self.ask("tools/list", params).await?;
+            let page = self.ask("tools/list", params, true).await?;
             let tools = page.get("tools").and_then(Value::as_array).ok_or(Problem::Refused("it did not list its tools".into()))?;
             all.extend(tools.iter().cloned());
             match page.get("nextCursor") {
@@ -122,24 +122,25 @@ impl Upstream {
         Err(Problem::Refused("its list of tools never ends".into()))
     }
 
-    pub async fn call(&self, tool: &str, args: &Value) -> Result<Value> {
+    /// `again` says whether it does no harm to send this twice, because the tool only reads.
+    pub async fn call(&self, tool: &str, args: &Value, again: bool) -> Result<Value> {
         if let Upstream::Local(local) = self {
             return Ok(local.call(tool, args));
         }
         let mut params = Map::new();
         params.insert("name".into(), json!(tool));
         params.insert("arguments".into(), args.clone());
-        let answer = self.ask("tools/call", params).await?;
+        let answer = self.ask("tools/call", params, again).await?;
         if answer.get("resultType").is_some_and(|kind| kind != "complete") {
             return Err(Problem::Refused("the tool wants to ask a question first, which Kept does not support".into()));
         }
         Ok(answer)
     }
 
-    async fn ask(&self, method: &str, params: Map<String, Value>) -> Result<Value> {
+    async fn ask(&self, method: &str, params: Map<String, Value>, again: bool) -> Result<Value> {
         match self {
             Upstream::Program(p) => p.ask(method, params).await,
-            Upstream::Web(w) => w.ask(method, params).await,
+            Upstream::Web(w) => w.ask(method, params, again).await,
             Upstream::Local(_) | Upstream::Sdk => Err(Problem::NotSent("there is no server to ask".into())),
         }
     }
@@ -393,13 +394,17 @@ struct Reply {
 }
 
 impl Web {
-    async fn ask(&self, method: &str, params: Map<String, Value>) -> Result<Value> {
+    async fn ask(&self, method: &str, params: Map<String, Value>, again: bool) -> Result<Value> {
         for attempt in 0..2 {
             let era = self.era().await?;
             let reply = self.post(&era, method, params.clone()).await?;
-            // The server forgot this session, so the request was not carried out. Say hello again.
+            // By the rules of MCP the server forgot this session and did nothing. Say hello again. A server that
+            // breaks the rule may have paid first, so only what does no harm twice is sent twice.
             if reply.status == 404 && era.session.is_some() && attempt == 0 {
                 *self.era.lock().await = None;
+                if !again {
+                    return Err(Problem::Unknown("the server says that it forgot this session".into()));
+                }
                 continue;
             }
             return reply.message;

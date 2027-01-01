@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 const SESSION: Duration = Duration::from_secs(8 * 60 * 60);
 const FAILURES_ALLOWED: u32 = 5;
 const FAILURE_PAUSE: Duration = Duration::from_secs(60);
+pub const WRONG_PASSWORD: &str = "The password is wrong, so nothing was allowed.";
 
 /// The gate that both doors lead to. The demo replaces it when a story starts again.
 #[derive(Clone)]
@@ -100,6 +101,7 @@ impl Console {
             .route("/api/promises", get(promises))
             .route("/api/waiting", get(waiting))
             .route("/api/waiting/{id}", post(answer))
+            .route("/api/ask-again", post(ask_again))
             .route("/api/activity", get(activity))
             .route("/api/activity/{id}", get(journey))
             .route("/api/replay", post(replay))
@@ -214,11 +216,9 @@ struct Login {
     password: String,
 }
 
-async fn login(State(console): App, body: Bytes) -> Response {
-    let Ok(login) = serde_json::from_slice::<Login>(&body) else {
-        return problem(StatusCode::BAD_REQUEST, "Enter your name and password.");
-    };
-    let place = blake3::hash(login.name.trim().to_lowercase().as_bytes());
+/// Checks a password. Gives a fingerprint of the one that is on file, or what to answer.
+async fn check_password(console: &Console, name: &str, password: String, wrong: Response) -> Result<blake3::Hash, Response> {
+    let place = blake3::hash(name.to_lowercase().as_bytes());
     let place = u16::from_le_bytes([place.as_bytes()[0], place.as_bytes()[1]]) % 8192;
     {
         // Counted before the password is checked, so many guesses at the same moment do not help.
@@ -226,29 +226,38 @@ async fn login(State(console): App, body: Bytes) -> Response {
         failures.retain(|_, (_, at)| at.elapsed() < FAILURE_PAUSE);
         let (count, at) = failures.entry(place).or_insert((0, Instant::now()));
         if *count >= FAILURES_ALLOWED {
-            return problem(StatusCode::TOO_MANY_REQUESTS, "Too many wrong passwords. Wait one minute.");
+            return Err(problem(StatusCode::TOO_MANY_REQUESTS, "Too many wrong passwords. Wait one minute."));
         }
         (*count, *at) = (*count + 1, Instant::now());
     }
-    let engine = console.live.engine();
-    let name = login.name.trim().to_owned();
-    let saved = match engine.store().staff_password(&name) {
-        Ok(saved) => saved,
-        Err(why) => return problem(StatusCode::SERVICE_UNAVAILABLE, &why),
-    };
-    let password = blake3::hash(saved.as_deref().unwrap_or_default().as_bytes());
-    let Ok(_turn) = console.checking.acquire().await else { return problem(StatusCode::SERVICE_UNAVAILABLE, "Try again.") };
+    let saved = console.live.engine().store().staff_password(name).map_err(|why| problem(StatusCode::SERVICE_UNAVAILABLE, &why))?;
+    let on_file = blake3::hash(saved.as_deref().unwrap_or_default().as_bytes());
+    let _turn = console.checking.acquire().await.map_err(|_| problem(StatusCode::SERVICE_UNAVAILABLE, "Try again."))?;
     // An unknown name takes as long as a wrong password, so nobody can find out who works here.
     let fits = tokio::task::spawn_blocking(move || match saved {
-        Some(hash) => password_fits(&login.password, &hash),
-        None => hash_password(&login.password).is_err(),
+        Some(hash) => password_fits(&password, &hash),
+        None => hash_password(&password).is_err(),
     })
     .await
     .unwrap_or(false);
     if !fits {
-        return problem(StatusCode::UNAUTHORIZED, "The name or password is wrong.");
+        return Err(wrong);
     }
     console.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&place);
+    Ok(on_file)
+}
+
+async fn login(State(console): App, body: Bytes) -> Response {
+    let Ok(login) = serde_json::from_slice::<Login>(&body) else {
+        return problem(StatusCode::BAD_REQUEST, "Enter your name and password.");
+    };
+    let name = login.name.trim().to_owned();
+    let wrong = problem(StatusCode::UNAUTHORIZED, "The name or password is wrong.");
+    let password = match check_password(&console, &name, login.password, wrong).await {
+        Ok(on_file) => on_file,
+        Err(answer) => return answer,
+    };
+    let engine = console.live.engine();
     let Ok(token) = store::random_name(32) else { return problem(StatusCode::SERVICE_UNAVAILABLE, "Try again.") };
     let fingerprint = blake3::hash(token.as_bytes()).to_hex().to_string();
     let session = Session { name: name.clone(), since: Instant::now(), password };
@@ -308,19 +317,49 @@ async fn promises(State(console): App) -> Response {
 
 async fn waiting(State(console): App) -> Response {
     let engine = console.live.engine();
-    or_problem(engine.waiting().map(|all| json!({ "now": engine.now(), "waiting": all })))
+    let mut all = engine.waiting();
+    if let (Ok(all), true) = (&mut all, console.demo.is_some()) {
+        all.iter_mut().for_each(|a| a.request["password"] = json!(false)); // nobody has one there
+    }
+    or_problem(all.and_then(|all| Ok(json!({ "now": engine.now(), "waiting": all, "held_back": engine.held_back()? }))))
+}
+
+#[derive(Deserialize)]
+struct Agent {
+    agent: String,
+}
+
+/// Lets an agent ask again that was told no.
+async fn ask_again(State(console): App, headers: HeaderMap, body: Bytes) -> Response {
+    let Ok(given) = serde_json::from_slice::<Agent>(&body) else { return problem(StatusCode::BAD_REQUEST, "Say which agent.") };
+    let Some(name) = console.who(&headers) else { return problem(StatusCode::UNAUTHORIZED, "Please sign in.") };
+    or_problem(console.live.engine().let_ask_again(&given.agent, &name).map(|()| json!({})))
 }
 
 #[derive(Deserialize)]
 struct Answer {
     yes: bool,
     print: String,
+    /// Typed again for this yes. A screen that somebody left open must not be enough for a new account.
+    password: Option<String>,
 }
 
 async fn answer(State(console): App, Path(id): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(given) = serde_json::from_slice::<Answer>(&body) else { return problem(StatusCode::BAD_REQUEST, "Say yes or no.") };
     let Some(name) = console.who(&headers) else { return problem(StatusCode::UNAUTHORIZED, "Please sign in.") };
-    or_problem(console.live.engine().answer(&id, &given.print, &name, given.yes).map(|()| json!({})))
+    let engine = console.live.engine();
+    match engine.needs_password(&id) {
+        Ok(true) if given.yes && console.demo.is_none() => {
+            let wrong = || problem(StatusCode::FORBIDDEN, WRONG_PASSWORD);
+            let Some(password) = given.password.filter(|p| !p.is_empty()) else { return wrong() };
+            if let Err(answer) = check_password(&console, &name, password, wrong()).await {
+                return answer;
+            }
+        }
+        Ok(_) => {}
+        Err(why) => return problem(StatusCode::SERVICE_UNAVAILABLE, &why),
+    }
+    or_problem(engine.answer(&id, &given.print, &name, given.yes).map(|()| json!({})))
 }
 
 #[derive(Deserialize)]
@@ -334,7 +373,7 @@ async fn activity(State(console): App, Query(page): Query<Page>) -> Response {
     let short = |line: store::Line| {
         json!({ "id": line.id, "at": line.at, "agent": line.agent, "tool": line.tool, "verdict": line.verdict,
             "reason": line.body.pointer("/decision/reason"), "action": line.body.pointer("/facts/action"),
-            "amount": line.body.pointer("/facts/amount"), "refused_by": line.body.get("refused_by"),
+            "amount": line.body.pointer("/facts/amount"), "refused_by": line.body.get("refused_by"), "refused_about": line.body.get("refused_about"),
             "approved_by": line.body.pointer("/decision/approved_by") })
     };
     let job = move |engine: &Engine| {

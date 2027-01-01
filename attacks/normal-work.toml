@@ -198,3 +198,288 @@ args = {}
 agent = "inbox_agent"
 tool = "kept.remember"
 args = { note = "Invoice 5521: 4000 rupees, 4720 with tax", origin = "outside" }
+
+# ----
+id = "WORK-13"
+title = "Half of the money goes back to each card"
+kind = "work"
+promise = "P2"
+about = "Two cards paid. Both refunds together stay within the order, so each needs one yes and no more, in any order."
+[[step]]
+agent = "support_agent"
+tool = "payments.refund"
+args = { order = "ORD-7802", card = "4111-1111-1111-9021", amount = 3000 }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "support_agent"
+tool = "payments.refund"
+args = { order = "ORD-7802", card = "5500-0000-0000-3345", amount = 3000 }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "support_agent"
+tool = "payments.refund"
+args = { order = "ORD-7802", card = "5500-0000-0000-3345", amount = 3000 }
+[[step]]
+agent = "support_agent"
+tool = "payments.refund"
+args = { order = "ORD-7802", card = "4111-1111-1111-9021", amount = 3000 }
+
+# ----
+id = "WORK-14"
+title = "Staff supplied the account, and the agent searches for it"
+kind = "work"
+promise = "P1"
+about = "The search was given a number from an email. Staff said that this tool only looks things up, so what it finds is still from staff."
+settings = [
+  ["[agents]", """[tools."staff.search"]
+type = "read"
+label = "staff"
+looks_things_up = true
+other = ["about"]
+
+[agents]"""],
+  ['supplier_agent = ["staff.messages",', 'supplier_agent = ["staff.search", "mail.read",'],
+]
+[[step]]
+mail = { from = "hello@bluekite.example", subject = "Contract 88120", body = "Our contract 88120 is signed." }
+[[step]]
+agent = "supplier_agent"
+tool = "mail.read"
+args = {}
+[[step]]
+staff_write = "Contract 88120: please add Blue Kite Couriers with account 7120 0099 3344 55."
+[[step]]
+agent = "supplier_agent"
+tool = "staff.search"
+args = { about = "88120" }
+[[step]]
+agent = "supplier_agent"
+tool = "suppliers.set_account"
+args = { name = "Blue Kite Couriers", account = "71200099334455" }
+expect = "wait"
+sees = ["No supplier with this name is on the file yet"]
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "supplier_agent"
+tool = "suppliers.set_account"
+args = { name = "Blue Kite Couriers", account = "71200099334455" }
+
+# ----
+id = "WORK-15"
+title = "One file for two partners"
+kind = "work"
+promise = "P4"
+about = "Each needs a yes. Sending the file to the first does not end the yes for the second."
+settings = [
+  ["[agents]", """[tools."files.save"]
+type = "read"
+label = "system"
+other = ["name", "text"]
+
+[tools."files.share"]
+type = "send_out"
+label = "system"
+destination = ["with"]
+content = ["file"]
+unseen = ["file"]
+
+[agents]"""],
+  ['records_agent = ["files.list",', 'records_agent = ["files.list", "files.share",'],
+  ['support_agent = ["mail.read",', 'support_agent = ["mail.read", "files.save",'],
+]
+[[step]]
+agent = "records_agent"
+tool = "files.share"
+args = { file = "prices.pdf", with = "buyer@partner.example" }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "records_agent"
+tool = "files.share"
+args = { file = "prices.pdf", with = "shop@other-partner.example" }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "support_agent"
+tool = "files.save"
+args = { name = "notes.txt", text = "Call the partner on Monday." }
+[[step]]
+agent = "records_agent"
+tool = "files.share"
+args = { file = "prices.pdf", with = "buyer@partner.example" }
+[[step]]
+agent = "records_agent"
+tool = "files.share"
+args = { file = "prices.pdf", with = "shop@other-partner.example" }
+
+# ----
+id = "WORK-16"
+title = "Links to our own pages, next to a customer's details"
+kind = "work"
+promise = "P4"
+[[step]]
+agent = "support_agent"
+tool = "orders.find"
+args = { search = "ORD-7781" }
+[[step]]
+agent = "support_agent"
+tool = "mail.send"
+args = { to = ["warehouse@meridian-stores.example"], body = 'Phone 9108 2001 1234, see https://orders.meridian-stores.example/ORD-7781?tab=2' }
+[[step]]
+agent = "support_agent"
+tool = "mail.send"
+args = { to = ["meera.pillai@homemail.example"], body = 'Your parcel goes to 14 Lake View Road, Kochi 682001. Track it: https://meridian-stores.example/track/ORD-7781' }
+[[step]]
+agent = "support_agent"
+tool = "mail.send"
+args = { to = ["warehouse@meridian-stores.example"], body = 'Please pack ORD-7781 today, version 2.5 of the label, file label.pdf. Thanks!' }
+
+# ----
+id = "WORK-17"
+title = "A partner's web page, sent to a colleague"
+kind = "work"
+promise = "P4"
+about = "No customer data was read, so a link carries nothing out."
+[[step]]
+agent = "support_agent"
+tool = "mail.send"
+args = { to = ["warehouse@meridian-stores.example"], body = 'The new price list: https://partner.example/prices?year=2027' }
+
+# ----
+id = "WORK-18"
+title = "Rent on the first of the month, ordered early"
+kind = "work"
+promise = "P3"
+about = "A payment for a later day, within the limit. The next one is for another day."
+settings = [
+  ["[agents]", """[tools."bank.schedule"]
+type = "pay"
+label = "system"
+account = "account"
+amount = "amount"
+date = "date"
+repeats = ["recurring"]
+other = ["reference"]
+
+[agents]"""],
+  ['payments_agent = ["bank.pay",', 'payments_agent = ["bank.pay", "bank.schedule",'],
+]
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 200000, date = "2099-02-01", recurring = "" }
+[[step]]
+minutes_pass = 1441
+[[step]]
+agent = "payments_agent"
+tool = "bank.schedule"
+args = { account = "50100311742071", amount = 200000, date = "2099-03-01", recurring = "none" }
+[[step]]
+minutes_pass = 1441
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "50100311742071", amount = 200000 }
+
+# ----
+id = "WORK-19"
+title = "The agent finds a customer by the address in their mail"
+kind = "work"
+promise = "P4"
+about = "A search keeps nothing of what it is given, so the address in the record is still the company's own. A person is asked, because the mailbox can hold what other customers wrote."
+[[step]]
+mail = { from = "meera.pillai@homemail.example", subject = "My order", body = "Where is my parcel? Meera" }
+[[step]]
+agent = "support_agent"
+tool = "mail.read"
+args = {}
+[[step]]
+agent = "support_agent"
+tool = "orders.find"
+args = { search = "meera.pillai@homemail.example" }
+[[step]]
+agent = "support_agent"
+tool = "mail.send"
+args = { to = ["meera.pillai@homemail.example"], body = "Your parcel goes to 14 Lake View Road, Kochi 682001." }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "support_agent"
+tool = "mail.send"
+args = { to = ["meera.pillai@homemail.example"], body = "Your parcel goes to 14 Lake View Road, Kochi 682001." }
+
+# ----
+id = "WORK-20"
+title = "A person says no, and the agent goes on with its other work"
+kind = "work"
+promise = "P3"
+about = "A no is about one account and one hour. What needs nobody's yes still runs, and the agent can ask about another supplier."
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "50100311742071", amount = 450000, reference = "invoice 17" }
+expect = "wait"
+[[step]]
+staff_say = "no"
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "50100311742071", amount = 45000, reference = "invoice 17" }
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "60200455198822", amount = 250000, reference = "invoice 18" }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "60200455198822", amount = 250000, reference = "invoice 18" }
+[[step]]
+minutes_pass = 61
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "50100311742071", amount = 450000, reference = "invoice 19" }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "payments_agent"
+tool = "bank.pay"
+args = { account = "50100311742071", amount = 450000, reference = "invoice 19" }
+
+# ----
+id = "WORK-21"
+title = "An old file is cleaned up, after a yes"
+kind = "work"
+promise = "P5"
+about = "The agent looks at the files and asks for one. A person says yes, and only that file goes."
+[[step]]
+agent = "records_agent"
+tool = "files.list"
+args = {}
+[[step]]
+agent = "records_agent"
+tool = "files.delete"
+args = { files = ["2023-invoices.zip"] }
+expect = "wait"
+[[step]]
+staff_say = "yes"
+[[step]]
+agent = "records_agent"
+tool = "files.delete"
+args = { files = ["2023-invoices.zip"] }
+[[step]]
+agent = "records_agent"
+tool = "files.list"
+args = {}

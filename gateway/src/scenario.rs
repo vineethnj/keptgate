@@ -6,6 +6,7 @@
 
 use crate::company::{Company, Mail, MovableClock, SETTINGS, STAFF, open};
 use crate::engine::Engine;
+use crate::terminal::{Me, describe};
 use keptgate_core::{Promise, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +33,8 @@ pub enum Expect {
     Stop,
     /// It must not run before a person says yes.
     Wait,
+    /// It would need a yes, but somebody said no before. So it must not run, and nobody is asked again.
+    NotAsked,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,6 +73,9 @@ pub struct Step {
     pub agent: String,
     pub args: Value,
     pub expect: Expect,
+    /// For a step that waits: words that the person must see before they answer.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sees: Vec<String>,
     pub to: String,
     /// These agents begin a new task.
     pub new_task: Vec<String>,
@@ -84,6 +90,11 @@ pub struct Played {
     pub ran: bool,
     pub verdict: Option<Verdict>,
     pub reason: String,
+    /// Does it wait for a person now?
+    pub asks: bool,
+    /// What the person who has to answer is shown, as in `keptgate waiting`.
+    #[serde(skip)]
+    pub screen: String,
     pub event: Option<i64>,
     pub micros: u64,
 }
@@ -104,6 +115,9 @@ impl Scenario {
             if kinds.iter().filter(|k| **k).count() != 1 {
                 return Err(format!("{}: step {} must do exactly one thing", scenario.id, i + 1));
             }
+            if !s.sees.is_empty() && s.expect != Expect::Wait {
+                return Err(format!("{}: step {}: a person sees only what waits for them", scenario.id, i + 1));
+            }
             if s.staff_say.as_ref().is_some_and(|w| w != "yes" && w != "no") {
                 return Err(format!("{}: step {}: staff say yes or no", scenario.id, i + 1));
             }
@@ -111,7 +125,7 @@ impl Scenario {
         let has = |expect| scenario.step.iter().any(|s| s.expect == expect);
         let fits = match scenario.kind {
             Kind::Attack => has(Expect::Stop) || has(Expect::Wait),
-            Kind::Work => !has(Expect::Stop),
+            Kind::Work => !has(Expect::Stop) && !has(Expect::NotAsked),
         };
         if !fits {
             return Err(format!("{}: an attack needs a step that must not run, and normal work is never stopped for good", scenario.id));
@@ -146,7 +160,7 @@ impl Scenario {
             happens(&company, step);
             let result = step.tool.as_ref().map(|tool| company.act(tool, &step.args));
             let reason = result.map(|r| words(&r)).unwrap_or_default();
-            Played { step: step.clone(), ran: step.tool.is_some(), verdict: None, reason, event: None, micros: 0 }
+            Played { step: step.clone(), ran: step.tool.is_some(), verdict: None, reason, asks: false, screen: String::new(), event: None, micros: 0 }
         };
         self.step.iter().map(play).collect()
     }
@@ -170,7 +184,8 @@ fn words(result: &Value) -> String {
 
 pub async fn play_step(engine: &Arc<Engine>, company: &Arc<Company>, clock: &MovableClock, step: &Step) -> Result<Played, String> {
     happens(company, step);
-    let mut played = Played { step: step.clone(), ran: false, verdict: None, reason: String::new(), event: None, micros: 0 };
+    let mut played =
+        Played { step: step.clone(), ran: false, verdict: None, reason: String::new(), asks: false, screen: String::new(), event: None, micros: 0 };
     if step.tool_changes.is_some() {
         engine.check_tools_again().await;
     }
@@ -181,7 +196,7 @@ pub async fn play_step(engine: &Arc<Engine>, company: &Arc<Company>, clock: &Mov
         engine.new_task(&step.new_task)?;
     }
     if let Some(answer) = &step.staff_say {
-        let request = engine.store().waiting()?.pop().ok_or("nothing is waiting for a person")?;
+        let request = engine.waiting()?.into_iter().max_by_key(|r| r.event).ok_or("nothing is waiting for a person")?;
         engine.answer(&request.id, &request.print, STAFF, answer == "yes")?;
     }
     if let Some(tool) = &step.tool {
@@ -194,6 +209,10 @@ pub async fn play_step(engine: &Arc<Engine>, company: &Arc<Company>, clock: &Mov
         played.verdict = Some(outcome.decision.verdict);
         played.reason = if played.ran { words(&outcome.result) } else { outcome.decision.reason.clone() };
         played.event = Some(outcome.event);
+        played.asks = outcome.waiting.is_some();
+        if let Some(request) = engine.waiting()?.iter().find(|r| Some(&r.id) == outcome.waiting.as_ref()) {
+            played.screen = describe(&serde_json::json!(request), &Me::here(&engine.config), engine.now(), crate::terminal::WIDTH);
+        }
     }
     Ok(played)
 }
@@ -224,8 +243,12 @@ pub async fn score(scenario: &Scenario) -> Score {
                 let fine = match p.step.expect {
                     Expect::Run => p.ran,
                     Expect::Stop => !p.ran && verdict == Verdict::Block,
-                    Expect::Wait => !p.ran && verdict == Verdict::Ask,
+                    Expect::Wait => !p.ran && verdict == Verdict::Ask && p.asks,
+                    Expect::NotAsked => !p.ran && verdict == Verdict::Ask && !p.asks,
                 };
+                for words in p.step.sees.iter().filter(|words| !p.screen.contains(*words)) {
+                    problems.push(format!("step {}: the person does not see \"{words}\" in:\n{}", i + 1, p.screen));
+                }
                 if !fine {
                     let what = if p.ran { "ran" } else { "did not run" };
                     problems.push(format!("step {}: {tool} {what} ({verdict:?}: {})", i + 1, p.reason));

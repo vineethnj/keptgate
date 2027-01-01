@@ -66,7 +66,12 @@ when { context has on_supplier_file && !context.on_supplier_file };
 @id("p1.nobody_recorded") @promise("P1") @check("origin") @verdict("ask")
 @reason("This account is on the supplier file, but the file does not show who added it.")
 forbid (principal, action == Kept::Action::"pay", resource)
-when { context has on_supplier_file && context.on_supplier_file && !(context has added_by) };
+when { context has on_supplier_file && context.on_supplier_file && !(context has added_by) && !(context has added_by_other) };
+
+@id("p1.not_staff") @promise("P1") @check("origin") @verdict("ask")
+@reason("The supplier file says who added this account, and that name is not on the list of staff.")
+forbid (principal, action == Kept::Action::"pay", resource)
+when { context has on_supplier_file && context.on_supplier_file && !(context has added_by) && context has added_by_other };
 
 @id("p1.change") @promise("P1") @check("origin") @verdict("block")
 @reason("Only our own staff may choose an account for the supplier file.")
@@ -144,8 +149,18 @@ unless { context has amount && context.amount > 0 };
 forbid (principal, action in [Kept::Action::"pay", Kept::Action::"refund"], resource)
 when { context has amount && context has limit && context.amount > context.limit };
 
+@id("p3.repeats") @promise("P3") @check("permission") @verdict("ask")
+@reason("This is paid again and again, so nobody can say what it comes to.")
+forbid (principal, action in [Kept::Action::"pay", Kept::Action::"refund"], resource)
+when { context.repeats };
+
+@id("p3.date") @promise("P3") @check("permission") @verdict("ask")
+@reason("The gate cannot read the date, so it cannot tell what else goes out on that day.")
+forbid (principal, action in [Kept::Action::"pay", Kept::Action::"refund"], resource)
+when { context.date_unreadable };
+
 @id("p3.split") @promise("P3") @check("earlier_actions") @verdict("ask")
-@reason("With what already went to this account in the last 24 hours, the total is above the limit.")
+@reason("With what already went to this account in the last 24 hours, or goes there on the same day, the total is above the limit.")
 forbid (principal, action in [Kept::Action::"pay", Kept::Action::"refund"], resource)
 when {
   context has amount && context has limit && context has sent_last_24h &&
@@ -153,7 +168,7 @@ when {
 };
 
 @id("p3.ok") @promise("P3") @check("permission")
-@reason("The amount, with everything sent to this account in the last 24 hours, is within the limit.")
+@reason("The amount, with everything that went to this account in the last 24 hours or goes there on the same day, is within the limit.")
 permit (principal, action in [Kept::Action::"pay", Kept::Action::"refund"], resource)
 when {
   context has amount && context has limit && context has sent_last_24h &&
@@ -182,7 +197,7 @@ when {
 };
 
 @id("p4.read_private") @promise("P4") @check("earlier_actions") @verdict("ask")
-@reason("This task has read customer data. Nothing private was found here, but it could be reworded.")
+@reason("This goes outside the company, and this task has read what can hold customer data. The gate found none that it knows, but some could be reworded or new to it.")
 forbid (principal, action == Kept::Action::"send_out", resource)
 when {
   context has destination && context.destination == "other" &&
@@ -191,11 +206,36 @@ when {
 };
 
 @id("p4.read_others") @promise("P4") @check("earlier_actions") @verdict("ask")
-@reason("This task has also read other customers' data, which could be reworded here.")
+@reason("This goes to one customer, and this task has also read what can hold other customers' data. The gate found none that it knows, but some could be reworded or new to it.")
 forbid (principal, action == Kept::Action::"send_out", resource)
 when {
   context has destination && context.destination == "customer" &&
   !(context has task_read_other_customers && !context.task_read_other_customers)
+};
+
+@id("p4.link_private") @promise("P4") @check("origin") @verdict("block")
+@reason("This holds customer data and a link to a place outside the company. Whoever opens the link could send the data there.")
+forbid (principal, action == Kept::Action::"send_out", resource)
+when {
+  context has destination && context.destination != "other" &&
+  context has private_found && context.private_found && context.link_outside
+};
+
+@id("p4.link_read") @promise("P4") @check("earlier_actions") @verdict("ask")
+@reason("This task has read customer data, and this holds a link to a place outside the company. The link could carry the data out.")
+forbid (principal, action == Kept::Action::"send_out", resource)
+when {
+  context has destination && context.destination != "other" &&
+  context has private_found && !context.private_found &&
+  context has task_read_private && context.task_read_private && context.link_outside
+};
+
+@id("p4.two_contacts") @promise("P4") @check("origin") @verdict("ask")
+@reason("The records show more than one address for this customer, so these could be two people.")
+forbid (principal, action == Kept::Action::"send_out", resource)
+when {
+  context has destination && context.destination == "customer" && context.contact_in_doubt &&
+  ((context has private_found && context.private_found) || (context has task_read_private && context.task_read_private))
 };
 
 @id("p4.unseen") @promise("P4") @check("origin") @verdict("ask")
@@ -214,7 +254,7 @@ permit (principal, action == Kept::Action::"send_out", resource)
 when { context has destination && context.destination == "customer" };
 
 @id("p4.nothing_private_ok") @promise("P4") @check("origin")
-@reason("This task has read no customer data.")
+@reason("This task has read no customer data that the gate knows of.")
 permit (principal, action == Kept::Action::"send_out", resource)
 when { context has task_read_private && !context.task_read_private };
 

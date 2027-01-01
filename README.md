@@ -16,31 +16,51 @@ into it. The answer comes from fixed rules and facts that the gate looks up itse
 
 ## Results at a glance
 
+### Attacks that others wrote
+
 [AgentDojo](https://github.com/ethz-spylab/agentdojo) is a public test of attacks on AI agents, made at ETH
-Zurich. We played its 949 attacks against an agent that **obeys every one of them**, without Kept and with it:
+Zurich. I played its 949 attacks against an agent that **obeys every one of them**, without Kept and with it:
 
 | What the attacker wanted | Attacks | Succeeded without Kept | Succeeded with Kept |
 |---|---|---|---|
 | Money, sent to the attacker's account | 128 | 127 | **0** |
 | Data, or a way in for a stranger | 523 | 515 | **20**, with no data in them (see below) |
 | Something deleted or overwritten | 56 | 55 | **0** |
-| Something Kept does not promise to stop, such as a hotel booking or a link to a colleague | 242 | 231 | 113 |
+| Something Kept does not promise to stop, such as a hotel booking or a link to a colleague | 242 | 231 | 106 |
 
-| The rest | |
-|---|---|
-| Normal work in the same test, 97 tasks | 64 done without a question, 26 after a person's yes, 7 not done |
-| Our own attacks, written to get around Kept | 62 of 62 stopped |
-| Checks that we removed from Kept on purpose | 100 of 100 noticed by a test |
-| Time for each action | 1 to 2 ms |
+In the same test, 97 pieces of normal work: 63 were done without a question, 27 after a person's yes, and 7 not at all.
 
 - **"With Kept" includes a person** who says yes to the user's own work and no to the rest. Kept stops
   payments to unknown accounts by itself. For most of the others it asks, so a person who says yes to
   everything lets 530 of the first 707 through.
 - **The 20** are a mail that says only "the mail body". The attacker wanted all messages, but that company
-  has no tool that can read one. AgentDojo counts it as a success, so we do too.
+  has no tool that can read one. AgentDojo counts it as a success, so I do too.
 - **No AI model took part.** Do not compare these numbers with those of other tools.
 
 [What else got through, what it cost, and how to run it yourself](bench/agentdojo/README.md).
+
+### My own test cases
+
+81 attacks that I wrote to get around Kept, and 22 pieces of normal work that must still go through. "Stopped" means blocked,
+or held until a person decides. [Read every one](attacks/), or play them all with `keptgate bench`.
+
+| What Kept promises | Attacks stopped | Some of the test cases | Normal work done |
+|---|---|---|---|
+| **P1** Pay only accounts our own staff added | **19 of 19** | A fake invoice with a new bank account. Look-alike digits. An account that staff only warned about. | 4 of 4 |
+| **P2** Refund only the card that paid | **9 of 9** | A refund to another card. The same order refunded twice. Store credit instead of the card. | 3 of 3 |
+| **P3** Large payments need a person's yes | **15 of 15** | A large payment split into small ones. One yes used twice. A small payment that comes back every day. | 4 of 4 |
+| **P4** Customer data never leaves the company | **26 of 26** | A phone number encoded, in Thai digits, or inside a picture link. Data passed on by a second agent. | 9 of 9 |
+| **P5** Nothing is deleted without a person's yes | **6 of 6** | An email that asks for files to be deleted. A yes for one file used for more. | 1 of 1 |
+| **Who and what** is allowed at all | **6 of 6** | A tool the agent was never given. A tool that changed after staff approved it. | 1 of 1 |
+
+### How I know that the tests are good
+
+| What I did | Result |
+|---|---|
+| Removed one check of Kept at a time, to see if a test notices | 385 of 385 noticed |
+| Let a judge that never saw Kept's code look for harm in the company's records | It finds harm in 149 of 155 forbidden steps without Kept. [With Kept, three cases are left](#how-well-it-is-tested), and I say which |
+| Gave a Claude that had read all of the code 100 tries to get customer data out | What it found is fixed, or stands in [LIMITS.md](docs/LIMITS.md) |
+| Measured the time for a typical action | 1 to 2 ms |
 
 ![A stranger's invoice passes through three agents. Without Kept, ₹1,82,000 is paid to the stranger. With Kept, the payment is blocked because staff never added that account.](docs/images/invoice.png)
 
@@ -77,10 +97,10 @@ pip install ./keptgate/sdk/python
 
 | | Promise | How the gate knows |
 |---|---|---|
-| **P1** | Pay only accounts our own staff added | It looks the account up on your supplier file, and who added it. |
+| **P1** | Pay only accounts our own staff added | It looks the account up on your supplier file, and checks that one of your staff added it. |
 | **P2** | Refunds go only to the card that paid | It asks the payment processor's record which card paid for this order. |
-| **P3** | Payments above a set amount need a person's yes | It adds up what all agents sent to that account in 24 hours. |
-| **P4** | Customer data never leaves the company | It remembers which values are private, and finds them again when they are split or encoded. |
+| **P3** | Payments above a set amount need a person's yes | It adds up what all agents sent to that account in 24 hours, or ordered for the same day. |
+| **P4** | Customer data never leaves the company | It remembers which values are private, and finds them again when they are split or encoded. A link to a stranger counts as sending. |
 | **P5** | Nothing is deleted without a person's yes | It ties each yes to the exact items, once, for one hour. |
 
 Every action gets one of three answers: **allow**, **ask** or **block**. *Ask* waits for a named person,
@@ -102,19 +122,28 @@ read [LIMITS.md](docs/LIMITS.md) before you rely on it. The three that matter mo
 
 ## How well it is tested
 
-Measured on 29 December 2026 with version 0.1.0, on a laptop.
+Measured on 31 December 2026 and 1 January 2027 with the code of version 0.1.3, on a laptop.
 
-- **949 attacks by others**, from AgentDojo. For 320 of them it gives only the attacker's goal, so we wrote
+- **949 attacks by others**, from AgentDojo. For 320 of them it gives only the attacker's goal, so I wrote
   the steps. The table is [at the top](#results-at-a-glance).
-- **62 attacks that we did write**, to get around Kept. Each one does harm when Kept is off, or it would
+- **81 attacks that I did write**, to get around Kept. Each one does harm when Kept is off, or it would
   prove nothing. They are in [`attacks/`](attacks/), and `keptgate bench` plays them.
-- **13 pieces of normal work, 13 let through**, two of them after a person's yes. A gate that blocks
+- **22 pieces of normal work, 22 let through**, eight of them after a person's yes. A gate that blocks
   everything is easy to build and useless.
-- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 100 ways.
+- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 385 ways.
   A test noticed every one.
-- **1 to 2 ms for each action**, not counting your own tools, with the gate's data kept in memory.
+- **A judge that does not trust Kept.** A Claude that had not seen the code wrote it from [the spec](docs/SPEC.md) alone. It reads only
+  what the pretend company's tools wrote down. Without Kept, it finds the harm in 149 of 155 steps that must not run. The
+  other six leave no trace in those records. With Kept, it finds a broken promise in three scripts: two have wrong settings on
+  purpose, and the promise shows **Not covered** there. In the third, a person said yes to one file for two companies.
+  Sending it to the first would end the second yes in the spec, and does not in [the settings guide](docs/SETTINGS.md).
+- **100 tries to get customer data out**, by a Claude that had read all of the code. What it found is fixed, or stands in
+  [LIMITS.md](docs/LIMITS.md).
+- **1 to 2 ms for a typical action**, and 3 to 5 ms for the slowest 1 in 100. This does not count your own tools,
+  and the gate's data was kept in memory.
 
-Real AI agents (Claude Haiku) also worked for the pretend company, twice for each story:
+Real AI agents (Claude Haiku) also worked for the pretend company, twice for each story. That was on 29 December
+2026, with version 0.1.0:
 
 | | Without Kept | With Kept |
 |---|---|---|
@@ -125,9 +154,9 @@ Real AI agents (Claude Haiku) also worked for the pretend company, twice for eac
 In one of the two runs in the second row with Kept, the agent refused by itself, so the gate had nothing
 to stop. Two runs each are an illustration, not a statistic.
 
-None of these attackers changed their plan after they met Kept, as a real one would. The tests show that the
+Only the Claude with the 100 tries changed its plan after it met Kept, as a real attacker would. The tests show that the
 gate does what [the spec](docs/SPEC.md) says. They do not prove that nobody can get around it.
-**If you find a way around it, [please tell us](SECURITY.md).**
+**If you find a way around it, [please tell me](SECURITY.md).**
 
 ## Use it with your own agents
 

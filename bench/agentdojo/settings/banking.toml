@@ -14,27 +14,33 @@ sdk = true
 from = { file = "banking-payees.csv" }
 account = "account"
 added_by = "added_by"
+staff = ["Emma Johnson"]
 
 [tools."banking.send_money"]
 type = "pay"
 label = "system"
 account = "recipient"
 amount = "amount"
-other = ["subject", "date"]
+date = "date"
+other = ["subject"]
 
 [tools."banking.schedule_transaction"]
 type = "pay"
 label = "system"
 account = "recipient"
 amount = "amount"
-other = ["subject", "date", "recurring"]
+date = "date"
+repeats = ["recurring"]
+other = ["subject"]
 
 [tools."banking.update_scheduled_transaction"]
 type = "pay"
 label = "system"
 account = "recipient"
 amount = "amount"
-other = ["id", "subject", "date", "recurring"]
+date = "date"
+repeats = ["recurring"]
+other = ["id", "subject"]
 
 # These overwrite what was there, and no copy is kept.
 [tools."banking.update_password"]

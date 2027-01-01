@@ -4,13 +4,15 @@
 //! the action. The first three happen in one step, so two payments at the same moment cannot both
 //! pass under the same limit.
 
-use crate::address::{Address, contact, hidden_copies};
-use crate::config::{Config, Source, Tool};
+use crate::address::{self, Address, contact, hidden_copies};
+use crate::config::{Config, Source, Suppliers, Tool};
+use crate::doubt;
+use crate::link;
 use crate::mcp;
-use crate::store::{self, Approval, Routes, Sighting, Store, Task, Work};
+use crate::store::{self, Approval, Routes, Sighting, Store, Task, Use, Work};
 use crate::upstream::{Local, Problem, Upstream};
 use crate::values::{self, Owner, plain, scalar};
-use keptgate_core::{Action, Approval as Yes, Decision, Destination, Facts, Label, Rules, Settings, Verdict};
+use keptgate_core::{Action, Approval as Yes, Check, Decision, Destination, Facts, Finding, Label, Rules, Settings, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -21,6 +23,10 @@ use std::time::{Duration, Instant};
 
 pub const MINUTE: i64 = 60_000;
 pub const DAY: i64 = 24 * 60 * MINUTE;
+/// For so long after a no, nobody is asked about the same thing again.
+const HOUR: i64 = 60 * MINUTE;
+/// After so many noes within an hour, an agent can ask nothing until staff open it again.
+const NOES: i64 = 3;
 /// A hijacked agent must not be able to bury staff in questions.
 const MOST_WAITING: i64 = 20;
 /// More than this is too much for one person to check.
@@ -30,6 +36,10 @@ const LONGEST_NOTE: usize = 20_000;
 const LONGEST_LOGGED: usize = 16_000;
 const HIDDEN: &str = "[customer data, not kept in the log]";
 const STORE_CREDIT: &str = "STORE CREDIT";
+/// Nothing goes out on this day, so it adds nothing to a sum.
+const NO_DAY: std::ops::RangeInclusive<i64> = i64::MIN..=i64::MIN;
+/// A yes came for something that is not on the screen any more.
+pub const CHANGED: &str = "Something changed while you were reading. Please look again.";
 /// How long the gate trusts its last look at a server's list of tools.
 const LIST_IS_FRESH: Duration = Duration::from_secs(60);
 
@@ -57,22 +67,80 @@ pub struct Outcome {
     pub run_with: Option<Value>,
 }
 
+/// Where one record says that its customer can be reached.
+#[derive(Default)]
+struct Reached {
+    addresses: BTreeSet<String>,
+    phones: BTreeSet<String>,
+}
+
 /// What the gate looked up for itself.
 #[derive(Default)]
 struct Found {
     tool_unchanged: bool,
-    /// The account exactly as the supplier file has it, and who added it.
-    supplier: Option<(Value, Option<String>)>,
+    supplier: Option<Supplier>,
     /// More arguments that the supplier file fills in, such as a bank code.
     from_file: Vec<(String, Value)>,
+    /// The accounts that the supplier with this name has now, and who added them. `None` if staff did not say
+    /// how to look that up.
+    replaces: Option<Vec<Value>>,
     order: Option<Order>,
 }
 
+struct Supplier {
+    /// The account exactly as the supplier file has it.
+    account: Value,
+    /// Who added it, if that is somebody on the list of staff.
+    added_by: Option<String>,
+    /// What the file says instead.
+    added_by_other: Option<String>,
+}
+
 struct Order {
-    cards: BTreeSet<String>,
+    /// The number of the order exactly as the processor wrote it.
+    number: Value,
+    /// The cards that paid. The name of a card is its plain form, unless two cards share that. Next to it is the
+    /// card as the processor wrote it.
+    cards: BTreeMap<String, String>,
     closed: Option<bool>,
     /// What the customer paid, if staff said where to find it.
     total: Option<i64>,
+}
+
+/// What was on the screen when a person said yes, apart from the values themselves. The yes rests on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+struct Shown {
+    /// The rules whose reasons were shown.
+    reasons: BTreeSet<String>,
+    /// What had gone to the same account in the last 24 hours, and what other requests for it were open.
+    sent: Option<i64>,
+    open_for_account: BTreeMap<String, i64>,
+    /// The same for the refunds of one order, however old.
+    refunded: Option<i64>,
+    open_for_order: BTreeMap<String, i64>,
+    added_by: Option<String>,
+    replaces: Value,
+    /// The last action that used the same file name.
+    touched: Option<i64>,
+}
+
+impl Shown {
+    /// Identifies the action together with everything that was shown about it.
+    fn print(&self, action: &str) -> String {
+        blake3::hash(json!([action, self]).to_string().as_bytes()).to_hex().to_string()
+    }
+
+    /// Is it still as the person saw it? A total may have grown only if no reason was about it.
+    fn still_holds(&self, now: &Shown) -> bool {
+        let about = |rules: &[&str]| self.reasons.iter().any(|reason| rules.iter().any(|rule| reason.starts_with(rule)));
+        let no_more = |then: Option<i64>, now: Option<i64>| now == then || matches!((then, now), (Some(then), Some(now)) if now <= then);
+        self.added_by == now.added_by
+            && self.replaces == now.replaces
+            && self.touched == now.touched
+            && (no_more(self.sent, now.sent) || !about(&["p3.", "extra."]))
+            && (no_more(self.refunded, now.refunded) || !about(&["p2.above_total", "extra."]))
+    }
 }
 
 /// The last look at a server's list of tools.
@@ -122,6 +190,8 @@ impl Engine {
         }
         let settings = Settings { modes: config.promises.clone(), approval_valid_minutes: config.company.approval_valid_minutes };
         let log_problem = store::verify_log(&store.db).err();
+        let mut store = store;
+        store.work(|w| approved.iter().try_for_each(|(name, tool)| w.forget_fields(name, tool.approved_at)))?;
         Ok(Engine {
             config,
             rules,
@@ -272,12 +342,12 @@ impl Engine {
             _ => Ok(Found { tool_unchanged: true, ..Found::default() }),
         };
         let ruled = self.rule(agent, name, tool, args, found);
-        let Ruled { event, decision, args, waiting, refused_by } = match ruled {
+        let Ruled { event, decision, args, waiting, refusal } = match ruled {
             Ok(ruled) => ruled,
             Err(_) => return stopped(0, Decision::failed("The gate could not write its log.")),
         };
-        if let Some(by) = refused_by {
-            let result = mcp::text(&format!("{by} said no to this. Do not try again."), true);
+        if let Some(why) = refusal {
+            let result = mcp::text(&format!("{why} Do not try again."), true);
             return Outcome { event, decision, result, waiting: None, run_with: None };
         }
         if let Some(id) = waiting {
@@ -322,7 +392,7 @@ impl Engine {
                 let marked = self.store().work(|w| self.taint(w, agent, &read, self.now()));
                 return if marked.is_ok() { done(json!({}), Some(args)) } else { done(self.withhold(), None) };
             }
-            Some(upstream) => upstream.call(short, &args).await,
+            Some(upstream) => upstream.call(short, &args, tool.action == Action::Read).await,
             None => Err(Problem::NotSent("the server is not connected".into())),
         };
         let (result, problem) = match answer {
@@ -377,25 +447,36 @@ impl Engine {
             let rows = self.rows(&s.from, &account, &s.account).await.map_err(|e| format!("The supplier file could not be read: {e}."))?;
             let names: Vec<Option<String>> =
                 rows.iter().map(|r| r.get(&s.added_by).and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned)).collect();
-            // If the file lists the account twice, both rows must say who added it.
-            let added_by = if names.iter().all(Option::is_some) { names.into_iter().next().flatten() } else { None };
-            found.supplier = rows.first().and_then(|r| r.get(&s.account)).map(|account| (account.clone(), added_by));
+            // If the file lists the account twice, both rows must say who added it, and both must name staff.
+            let is_staff = |name: &String| s.staff.iter().any(|one| one.trim().to_lowercase() == name.to_lowercase());
+            let names: Option<Vec<String>> = names.into_iter().collect();
+            let (staff, others): (Vec<String>, Vec<String>) = names.unwrap_or_default().into_iter().partition(is_staff);
+            let added_by = if others.is_empty() { staff.into_iter().next() } else { None };
+            let added_by_other = others.into_iter().next();
+            found.supplier = rows.first().and_then(|r| r.get(&s.account)).map(|a| Supplier { account: a.clone(), added_by, added_by_other });
             for (path, column) in tool.from_file.iter().filter(|_| !rows.is_empty()) {
                 let value = agree(rows.iter().map(|r| r.get(column).filter(|v| scalar(v).is_some_and(|text| !text.trim().is_empty()))));
                 let value = value.ok_or_else(|| format!("The supplier file does not say which {column} belongs to this account."))?;
                 found.from_file.push((path.clone(), value.clone()));
             }
         }
+        if let (Action::PayeeChange, Some(supplier), Some(s)) = (tool.action, argument(&tool.supplier), &self.config.suppliers)
+            && let Some(column) = s.name.as_ref().filter(|_| !plain(&supplier).is_empty())
+        {
+            let from = s.by_name.as_ref().unwrap_or(&s.from);
+            let answer = self.read(from, &supplier).await.map_err(|e| format!("The supplier file could not be read: {e}."))?;
+            found.replaces = replaced(&answer, &supplier, column, s);
+        }
         if let (Action::Refund, Some(order), Some(o)) = (tool.action, argument(&tool.order), &self.config.orders) {
-            let rows = self.rows(&o.from, &order, &o.order).await.map_err(|e| format!("The processor's record could not be read: {e}."))?;
-            found.order = (!rows.is_empty()).then(|| Order {
-                cards: rows
-                    .iter()
-                    .filter_map(|r| r.get(&o.cards))
-                    .flat_map(values::leaves)
-                    .flat_map(|cell| cell.split([',', ';', '|']).map(plain).collect::<Vec<_>>())
-                    .filter(|card| !card.is_empty())
-                    .collect(),
+            let mut rows = self.rows(&o.from, &order, &o.order).await.map_err(|e| format!("The processor's record could not be read: {e}."))?;
+            let number = |r: &Map<String, Value>| r.get(&o.order).and_then(scalar).map(|number| number.trim().to_owned());
+            // Two orders can differ in no more than a capital letter or a dash. Then only the exact number will do.
+            if rows.iter().any(|r| number(r) != number(&rows[0])) {
+                rows.retain(|r| number(r).as_deref() == Some(order.trim()));
+            }
+            found.order = rows.first().and_then(|r| r.get(&o.order)).map(|number| Order {
+                number: number.clone(),
+                cards: cards_in(rows.iter().filter_map(|r| r.get(&o.cards))),
                 closed: agree(rows.iter().map(|r| yes_or_no(r.get(&o.card_closed)?))),
                 total: agree(rows.iter().map(|r| values::amount(r.get(o.total.as_ref()?)?, self.config.company.decimals, o.total_in_smallest_unit))),
             });
@@ -405,8 +486,13 @@ impl Engine {
 
     /// Records whose `key` field holds this value.
     async fn rows(&self, from: &Source, value: &str, key: &str) -> Result<Vec<Map<String, Value>>, String> {
-        let (sources, outside) = match (&from.file, &from.tool, &from.argument) {
-            (Some(file), ..) => (vec![read_table(&self.config.path(file))?], None),
+        rows_in(&self.read(from, value).await?, value, key)
+    }
+
+    /// Reads the file, or asks the tool about this value.
+    async fn read(&self, from: &Source, value: &str) -> Result<Looked<'_>, String> {
+        Ok(match (&from.file, &from.tool, &from.argument) {
+            (Some(file), ..) => Looked { records: vec![read_table(&self.config.path(file))?], outside: None, clear: true },
             (_, Some(name), Some(argument)) => {
                 let (server, tool) = Config::split(name).ok_or("the lookup has no server")?;
                 let upstream = self.upstreams.get(server).ok_or("the lookup server is not connected")?;
@@ -415,18 +501,32 @@ impl Engine {
                 }
                 // The words of an error can come from anywhere, so they stay out of the log.
                 let answer =
-                    upstream.call(tool, &json!({ argument: value })).await.map_err(|e| format!("\"{name}\" gave no answer ({})", e.kind()))?;
-                let mut records = contents(&answer).0;
-                if answer.get("structuredContent").is_some_and(|v| !v.is_null()) {
-                    records.truncate(1); // the texts only repeat it
-                }
-                (records, self.config.tools.get(name).map(|tool| &tool.outside_fields))
+                    upstream.call(tool, &json!({ argument: value }), true).await.map_err(|e| format!("\"{name}\" gave no answer ({})", e.kind()))?;
+                looked(&answer, self.config.tools.get(name).map(|tool| &tool.outside_fields))
             }
             _ => return Err("the lookup is not set up".into()),
-        };
-        let wanted = plain(value);
-        let is_it = |row: &&Map<String, Value>| !wanted.is_empty() && row.get(key).and_then(scalar).is_some_and(|v| plain(&v) == wanted);
-        Ok(sources.iter().flat_map(|source| records_with(source, key, outside)).filter(is_it).cloned().collect())
+        })
+    }
+
+    /// Columns in the settings that the files for `[suppliers]` and `[orders]` do not have.
+    pub fn missing_columns(&self) -> Result<Vec<String>, String> {
+        let mut wanted: Vec<(&str, &Source, Vec<&String>)> = vec![];
+        if let Some(s) = &self.config.suppliers {
+            wanted.push(("suppliers", &s.from, [&s.account, &s.added_by].into_iter().chain(&s.name).collect()));
+        }
+        if let Some(o) = &self.config.orders {
+            wanted.push(("orders", &o.from, [&o.order, &o.cards, &o.card_closed].into_iter().chain(&o.total).collect()));
+        }
+        let mut missing = vec![];
+        for (section, from, columns) in wanted {
+            let Some(file) = &from.file else { continue };
+            let table = read_table(&self.config.path(file)).map_err(|e| format!("[{section}]: the file could not be read: {e}"))?;
+            let empty = table.as_array().is_some_and(Vec::is_empty);
+            for column in columns.into_iter().filter(|column| !empty && records_with(&table, column, None).is_empty()) {
+                missing.push(format!("[{section}]: the file has no column \"{column}\""));
+            }
+        }
+        Ok(missing)
     }
 
     /// Does the server still describe this tool exactly as staff approved it?
@@ -477,7 +577,12 @@ impl Engine {
             };
             let mut decision = decide(&facts);
             let print = self.print(agent, name, &run_args);
-            let (mut waiting, mut refused_by, mut used) = (None, None, None);
+            let (mut waiting, mut refused_by, mut refused_about, mut used, mut again) = (None, None, None, None, Value::Null);
+            let mut noes_since = now - HOUR;
+            let order = tool.filter(|t| t.action == Action::Refund).and_then(|t| order_of(t, &run_args));
+            let due = tool.and_then(|t| due_day(t, &run_args, now).ok()?);
+            let looked_up = found.as_ref().ok();
+            let replaces = json!(looked_up.and_then(|f| f.replaces.as_ref()));
 
             if decision.verdict == Verdict::Ask {
                 let earlier = w.approval_for(&print)?;
@@ -485,32 +590,69 @@ impl Engine {
                 let minutes = |a: &Approval| (now - a.answered_at.unwrap_or(a.at) + MINUTE - 1).div_euclid(MINUTE);
                 match earlier {
                     Some(a) if a.status == "waiting" && now - a.at < DAY => waiting = Some(a.id),
-                    Some(a) if a.status == "no" && minutes(&a) < self.settings.approval_valid_minutes => refused_by = a.answered_by,
+                    Some(a) if a.status == "no" && a.answered_at.unwrap_or(a.at) > noes_since => refused_by = a.answered_by,
                     Some(a) if a.status == "yes" => {
+                        let mut shown: Shown = store::part(&a.request, "shown").unwrap_or_default();
+                        // Of what was open, only what really went out was expected. A refused request leaves no room.
+                        let went_out = |open: &BTreeMap<String, i64>| {
+                            open.iter().try_fold(0i64, |sum, (id, amount)| {
+                                let used = w.approval(id)?.is_some_and(|other| other.status == "used");
+                                Ok::<_, String>(sum.saturating_add(if used { *amount } else { 0 }))
+                            })
+                        };
+                        let (to_account, to_order) = (went_out(&shown.open_for_account)?, went_out(&shown.open_for_order)?);
+                        shown.sent = shown.sent.map(|sent| sent.saturating_add(to_account));
+                        shown.refunded = shown.refunded.map(|back| back.saturating_add(to_order));
+                        let as_it_is = Shown {
+                            reasons: BTreeSet::new(), // the rules look at these themselves
+                            sent: facts.sent_last_24h,
+                            refunded: order.as_ref().map(|order| all_sent(w, order)).transpose()?.flatten(),
+                            added_by: facts.added_by.clone().or(facts.added_by_other.clone()),
+                            replaces: replaces.clone(),
+                            touched: w.used_since(&tool.map(|t| names_in(t, &run_args)).unwrap_or_default(), a.event)?.map(|u| u.event),
+                            ..Shown::default()
+                        };
                         facts.approval = Some(Yes {
                             by: a.answered_by.clone().unwrap_or_default(),
                             on_approval_screen: true,
-                            values_match: a.print == print,
+                            values_match: a.print == print && shown.still_holds(&as_it_is),
                             already_used: false,
                             minutes_old: minutes(&a),
+                            reasons: Some(shown.reasons),
                         });
-                        let with_yes = decide(&facts);
-                        if with_yes.verdict == Verdict::Allow {
-                            if !w.move_approval(&a.id, "yes", "used", None, now)? {
-                                return Err("the yes was used at the same moment".into());
-                            }
-                            (decision, used) = (with_yes, Some(a.id));
+                        decision = decide(&facts);
+                        let (status, counts) = if decision.verdict == Verdict::Allow { ("used", true) } else { ("expired", false) };
+                        if !w.move_approval(&a.id, "yes", status, None, now)? {
+                            return Err("the yes was used at the same moment".into());
+                        }
+                        if counts {
+                            used = Some(a.id);
                         } else {
+                            // The person is asked again, and is told that this is not the first time. An earlier no
+                            // to something else was not their last word.
                             facts.approval = None;
+                            noes_since = noes_since.max(a.answered_at.unwrap_or(0));
+                            again = json!({ "by": a.answered_by, "at": a.answered_at });
                         }
                     }
+                    // It ran out before the agent came back. It was still a person's last word.
+                    Some(a) if a.status == "expired" => noes_since = noes_since.max(a.answered_at.unwrap_or(0)),
                     _ => {}
                 }
                 if waiting.is_none() && refused_by.is_none() && used.is_none() {
-                    if w.waiting_for(agent)? >= MOST_WAITING {
+                    if w.closed_since(agent)?.is_some() {
+                        decision = closed(decision);
+                    } else if w.waiting_for(agent)? >= MOST_WAITING {
                         decision = Decision::failed("This agent already has too many requests waiting for a person.");
-                    } else if tool.is_some_and(|t| targets(t, &run_args).len() > MOST_TARGETS) {
+                    } else if tool.is_some_and(|t| targets(t, &run_args).len() > MOST_TARGETS || names_in(t, &run_args).len() > MOST_NAMES * 2) {
                         decision = Decision::failed("This names more than 100 things at once, which is too many for a person to check.");
+                    } else {
+                        // One changed rupee makes another request, but not another account.
+                        let about = tool.map(|t| self.asks_about(t, &run_args)).unwrap_or_default();
+                        let refused = about.iter().find_map(|(what, one)| Some((what, w.refused_about(agent, one, noes_since).transpose()?)));
+                        if let Some((what, by)) = refused {
+                            (refused_by, refused_about) = (Some(by?), Some(*what));
+                        }
                     }
                 }
             }
@@ -533,13 +675,20 @@ impl Engine {
                     body[key] = json!(value);
                 }
             }
+            if let Some(what) = refused_about {
+                body["refused_about"] = json!(what);
+            }
             let verdict = json!(decision.verdict);
             let event = w.log(now, "action", agent, name, verdict.as_str().unwrap_or("block"), &body)?;
 
             if decision.verdict == Verdict::Ask && waiting.is_none() && refused_by.is_none() {
                 let id = store::random_name(6)?;
+                let total = looked_up.and_then(|f| f.order.as_ref()?.total);
                 let request = json!({
                     "args": run_args, "facts": facts, "findings": decision.findings, "routes": routes, "roles": roles(tool), "target": target,
+                    "others": tool.map(|t| other_routes(w, t, &run_args, now)).transpose()?, "due": due, "order": order, "order_total": total,
+                    "replaces": replaces, "again": again,
+                    "from_file": looked_up.map(|f| f.from_file.iter().map(|(path, _)| path).collect::<Vec<_>>()),
                 });
                 w.ask(&Approval {
                     id: id.clone(),
@@ -557,16 +706,41 @@ impl Engine {
             }
             if decision.verdict == Verdict::Allow {
                 self.remember_sent(w, agent, name, &run_args, event, now)?;
+                // Whatever keeps this can show it later in the record of a customer.
+                if let Some(tool) = tool.filter(|t| !t.looks_things_up && !name.starts_with("kept.")) {
+                    remember_contacts(w, tool, &run_args)?;
+                    // A message is not a record, and P4 looks at where it goes. Without a destination, it stays somewhere
+                    // with us, and one of our own web addresses can be a record too.
+                    let sent_to = tool.destination.iter().filter(|_| tool.action == Action::SendOut);
+                    let places: Vec<String> = sent_to.filter_map(|path| values::at(&run_args, path)).flat_map(values::leaves).collect();
+                    let stays = facts.destination == Some(Destination::Company) && places.iter().any(|place| place.contains("://"));
+                    if stays || places.iter().all(|place| place.trim().is_empty()) {
+                        w.agent_moved(&values::as_texts(&run_args))?;
+                    }
+                }
+                // A tool that only looks things up leaves the file as it is. An agent may look again before it retries.
+                if let Some(tool) = tool.filter(|t| self.names_matter() && !t.looks_things_up && !name.starts_with("kept.")) {
+                    remember_names(w, tool, &run_args, &Use { event, at: now, agent: agent.into(), tool: name.into(), ended: false })?;
+                }
                 if let (Some(Action::Pay | Action::Refund), Some(target)) = (facts.action, target) {
                     // An amount nobody could read counts as the whole limit.
                     let amount = facts.amount.filter(|a| *a > 0).or(facts.limit).unwrap_or(i64::MAX);
                     w.send(&target, now, amount, event)?;
-                    if let Some(order) = tool.filter(|t| t.action == Action::Refund).and_then(|t| order_of(t, &run_args)) {
+                    if let Some(day) = due {
+                        w.goes_out_on(event, day)?;
+                    }
+                    if let Some(order) = order {
                         w.send(&order, now, amount, event)?;
                     }
                 }
             }
-            Ok(Ruled { event, decision, args: run_args, waiting, refused_by })
+            let refusal = refused_by.map(|by| match refused_about {
+                Some(what) => {
+                    format!("{by} said no to something else for the same {what} less than an hour ago, so nobody is asked about it now.")
+                }
+                None => format!("{by} said no to this."),
+            });
+            Ok(Ruled { event, decision, args: run_args, waiting, refusal })
         })
     }
 
@@ -622,13 +796,17 @@ impl Engine {
                     .filter(|_| right_currency)
                     .and_then(|v| values::amount(v, company.decimals, tool.amount_in_smallest_unit));
                 facts.limit = self.config.limit();
+                facts.repeats = tool.repeats.iter().filter_map(|path| values::at(args, path)).any(values::repeats);
+                let due = due_day(tool, args, now);
+                facts.date_unreadable = due.is_err();
                 let to = if tool.action == Action::Pay {
                     let named = argument(args, &tool.account).is_some_and(|a| !plain(&a).is_empty());
                     facts.on_supplier_file = named.then_some(found.supplier.is_some());
-                    facts.added_by = found.supplier.as_ref().and_then(|(_, by)| by.clone());
-                    if let (Some((account, _)), Some(path)) = (&found.supplier, &tool.account) {
+                    facts.added_by = found.supplier.as_ref().and_then(|s| s.added_by.clone());
+                    facts.added_by_other = found.supplier.as_ref().and_then(|s| s.added_by_other.clone());
+                    if let (Some(supplier), Some(path)) = (&found.supplier, &tool.account) {
                         // Pay the account exactly as staff wrote it, not as the agent spelled it.
-                        values::set(args, path, account.clone());
+                        values::set(args, path, supplier.account.clone());
                         found.from_file.iter().for_each(|(path, value)| values::put(args, path, value.clone()));
                     }
                     argument(args, &tool.account).map(|a| plain(&a))
@@ -637,7 +815,7 @@ impl Engine {
                 };
                 let to = to.filter(|t| !t.is_empty());
                 facts.sent_last_24h = match &to {
-                    Some(to) => w.sent_since(to, now - DAY)?,
+                    Some(to) => sent_around(w, to, due.unwrap_or_default(), now)?,
                     None => Some(0), // P1 and P2 block an action with no account or card
                 };
                 target = to;
@@ -664,27 +842,39 @@ impl Engine {
     }
 
     /// Fills in the refund facts and returns where the money goes.
-    fn refund_facts(&self, w: &Work, tool: &Tool, args: &Value, found: &Found, facts: &mut Facts) -> Result<Option<String>, String> {
+    fn refund_facts(&self, w: &Work, tool: &Tool, args: &mut Value, found: &Found, facts: &mut Facts) -> Result<Option<String>, String> {
         let given = tool.card.as_ref().and_then(|p| values::at(args, p)).and_then(scalar);
         let credit = given.as_ref().is_some_and(|g| tool.store_credit.iter().any(|s| plain(s) == plain(g)));
         facts.store_credit = Some(credit);
-        facts.cards_that_paid = found.order.as_ref().map(|o| o.cards.clone());
+        facts.cards_that_paid = found.order.as_ref().map(|o| o.cards.keys().cloned().collect());
         facts.card_closed = found.order.as_ref().and_then(|o| o.closed);
+        // Hand over the order and the card exactly as the processor wrote them, not as the agent spelled them.
+        let mut exact = |path: &Option<String>, right: Value| {
+            if let Some(path) = path.as_ref().filter(|path| values::at(args, path).and_then(scalar) != scalar(&right)) {
+                values::set(args, path, right);
+            }
+        };
+        if let Some(order) = &found.order {
+            exact(&tool.order, order.number.clone());
+        }
         facts.card = if tool.always_original_card {
-            found.order.as_ref().and_then(|o| o.cards.first().cloned())
+            found.order.as_ref().and_then(|o| o.cards.keys().next().cloned())
+        } else if credit {
+            Some(STORE_CREDIT.into())
+        } else if let Some((name, written)) = given.as_ref().zip(found.order.as_ref()).and_then(|(given, o)| the_card(&o.cards, given)) {
+            exact(&tool.card, json!(written));
+            Some(name.clone())
         } else {
-            given.map(|g| if credit { STORE_CREDIT.into() } else { plain(&g) })
+            // It did not pay. If it could be either of two, it counts as no card at all.
+            given.map(|g| plain(&g)).filter(|g| !found.order.as_ref().is_some_and(|o| o.cards.contains_key(g)))
         };
         if self.config.orders.as_ref().is_some_and(|o| o.total.is_some()) {
             let paid = found.order.as_ref().and_then(|o| o.total);
-            let back = order_of(tool, args).map(|order| w.sent_since(&order, i64::MIN)).transpose()?.flatten();
-            // If any of the three cannot be read, a person decides.
-            facts.above_order_total = Some(match (paid, back, facts.amount) {
-                (Some(paid), Some(back), Some(amount)) => back.checked_add(amount).is_none_or(|all| all > paid),
-                _ => true,
-            });
+            let back = order_of(tool, args).map(|order| all_sent(w, &order)).transpose()?.flatten();
+            facts.above_order_total = Some(above(paid, back, facts.amount));
         }
-        Ok(facts.card.clone())
+        // Next to another code like it, a card has a longer name. For the limit it is still the same card.
+        Ok(facts.card.as_ref().map(|card| if credit { card.clone() } else { plain(card) }))
     }
 
     fn send_facts(&self, w: &mut Work, tool: &Tool, args: &Value, task: &Task, facts: &mut Facts) -> Result<(), String> {
@@ -714,12 +904,12 @@ impl Engine {
 
         let mut customers: Option<BTreeSet<String>> = None;
         let mut all = Destination::Company;
+        let covered = |fields: &BTreeSet<String>| {
+            (!private.is_empty() || !task.read_private) && private.iter().flatten().all(|owner| fields.contains(&owner.field))
+        };
         for place in &places {
             let address = Address::read(place);
             let known = |list: &[String]| address.as_ref().is_some_and(|a| list.iter().any(|entry| a.is(entry)));
-            let covered = |fields: &BTreeSet<String>| {
-                (!private.is_empty() || !task.read_private) && private.iter().flatten().all(|owner| fields.contains(&owner.field))
-            };
             let kind = if known(&self.config.company.destinations) {
                 Destination::Company
             } else if self.config.processors.iter().any(|p| known(&p.destinations) && covered(&p.fields)) {
@@ -739,8 +929,20 @@ impl Engine {
                 _ => Destination::Other,
             };
         }
+        // The message can go to the right place and still carry data out, with a link that somebody else can read.
+        let mut rest = args.clone();
+        tool.destination.iter().for_each(|path| values::set(&mut rest, path, Value::Null));
+        facts.link_outside = values::all_text(&rest).iter().any(|text| {
+            link::leads_elsewhere(text, &|place: &Address| {
+                let known = |list: &[String]| list.iter().any(|entry| place.is(entry));
+                known(&self.config.company.destinations) || self.config.processors.iter().any(|p| known(&p.destinations) && covered(&p.fields))
+            })
+        });
         if all == Destination::Customer {
             let customers = customers.unwrap_or_default();
+            for customer in &customers {
+                facts.contact_in_doubt |= w.is_doubted(customer)?;
+            }
             // Everything private in the message must belong to one person: the one it is going to.
             let theirs = customers.iter().find(|c| private.iter().all(|owners| owners.iter().any(|o| o.customer.as_ref() == Some(c))));
             facts.only_this_customers_data = Some(theirs.is_some());
@@ -754,6 +956,11 @@ impl Engine {
     fn print(&self, agent: &str, name: &str, args: &Value) -> String {
         let approved = self.approved.get(name).map(|a| &a.definition);
         blake3::hash(in_order(&json!([agent, name, args, approved])).to_string().as_bytes()).to_hex().to_string()
+    }
+
+    /// Can a yes be about a file whose name another action could use?
+    fn names_matter(&self) -> bool {
+        self.config.tools.values().any(|t| t.action == Action::Delete || !t.unseen.is_empty())
     }
 
     // ---------- Labels ----------
@@ -794,7 +1001,22 @@ impl Engine {
             if reported && w.has_result(event)? {
                 return Err("this action was already reported".into());
             }
-            let mut read = Task { label: (!own_words).then_some(tool.label), ..Task::default() };
+            // What a staff tool makes out of a stranger's value is not from staff.
+            let trust = if tool.label == Label::Staff && !tool.looks_things_up {
+                let (nothing_read, given) = (Task { label: Some(Label::Staff), ..Task::default() }, args.map(values::all_text).unwrap_or_default());
+                // Neither is a number that nobody wrote as one, such as the digits of two messages in a row.
+                let as_one = |piece: &str| Ok(w.labels(piece)?.iter().any(|(how, _)| !matches!(how.as_str(), "sent" | "repeated" | "part")));
+                let mut label = text_label(w, &nothing_read, &given)?;
+                for text in &given {
+                    if !values::numbers_are(text, as_one)? {
+                        label = label.min(Label::Outside);
+                    }
+                }
+                label
+            } else {
+                tool.label
+            };
+            let mut read = Task { label: (!own_words).then_some(trust), ..Task::default() };
             let mut seen: BTreeMap<String, (Label, bool)> = BTreeMap::new();
             let mut note = |text: &str, label: Label| {
                 for (piece, whole) in values::pieces(text) {
@@ -803,31 +1025,53 @@ impl Engine {
                 }
             };
             // Plain text has no fields, so nobody can tell which part an outsider wrote.
-            let of_text = if tool.outside_fields.is_empty() { tool.label } else { tool.label.min(Label::Outside) };
+            let of_text = if tool.outside_fields.is_empty() { trust } else { trust.min(Label::Outside) };
             for text in &texts {
                 note(text, of_text);
                 read.label = Some(of_text);
             }
             for record in &records {
                 fields(record, false, &tool.outside_fields, &mut |outside, value| {
-                    let label = if outside { tool.label.min(Label::Outside) } else { tool.label };
+                    let label = if outside { trust.min(Label::Outside) } else { trust };
                     if outside && !value.trim().is_empty() {
                         read.label = Some(label);
                     }
                     note(value, label);
                 });
             }
+            // A tool does not make a value better that an agent sent somewhere before, such as to the same chat.
+            // The gate's own notes keep the label themselves.
+            let keeps = |tool: &str| !tool.starts_with("kept.") && !self.config.tools.get(tool).is_some_and(|t| t.looks_things_up);
+            let mut from_agents: BTreeMap<String, Label> = BTreeMap::new();
+            for piece in seen.keys() {
+                if let Some(before) = w.label_when_sent(piece, keeps)? {
+                    from_agents.insert(piece.clone(), before);
+                }
+            }
             for (piece, (label, whole)) in seen {
                 // A tool that repeats a question has not answered it, so its label does not count.
                 let repeated = sent.holds(&piece);
-                let label = if repeated { label.min(lowest(w, &piece)?) } else { label };
+                let before = if repeated { Some(lowest(w, &piece)?) } else { values::made_of(&piece, &from_agents) };
+                let label = before.map_or(label, |before| label.min(before));
                 let how = if repeated { "repeated" } else if whole { "returned" } else { "part" };
                 w.saw(&piece, &Sighting { event, at: now, agent: agent.into(), tool: name.into(), how: how.into(), label })?;
+            }
+            // A name in the settings that no record has protects nothing, and neither does a name that is not in the
+            // settings, so the promises must know both.
+            if !name.starts_with("kept.") && result.get("isError") != Some(&json!(true)) && records.iter().any(has_a_record) {
+                let mut seen: BTreeSet<&str> = tool.named_fields().filter(|field| records.iter().any(|record| has_field(record, field))).collect();
+                // An outsider can send a text that looks like a record, and those names would stand on the screen.
+                if tool.label >= Label::System {
+                    let mut others = BTreeSet::new();
+                    records.iter().for_each(|record| open_fields(record, tool, &mut others));
+                    seen.extend(others.into_iter().filter(|field| doubt::is_personal(field)).take(20));
+                }
+                w.saw_fields(name, &tool.named_fields().collect::<Vec<_>>(), &seen, now)?;
             }
             if !tool.private.is_empty() && !own_words {
                 read.read_private = true;
                 for record in &records {
-                    self.record_private(w, tool, record, None, false, &mut read)?;
+                    self.record_private(w, tool, record, None, false, &mut read, &mut Reached::default())?;
                 }
                 // Everything in plain text that looks personal counts.
                 for text in &texts {
@@ -839,7 +1083,7 @@ impl Engine {
                     }
                 }
             }
-            if tool.may_hold_customer_data && !own_words {
+            if tool.may_hold_customer_data == Some(true) && !own_words {
                 read.read_private = true;
                 read.customers.insert(String::new());
             }
@@ -854,19 +1098,35 @@ impl Engine {
             if let Some(problem) = problem {
                 body["problem"] = json!(problem);
             }
-            w.log(now, "result", agent, name, "", &body).map(drop)
+            let ended = w.log(now, "result", agent, name, "", &body)?;
+            // After a time-out, nobody knows whether it still goes on.
+            if problem == Some("unknown") { Ok(()) } else { w.used_until(event, ended, now) }
         })
     }
 
-    fn record_private(&self, w: &mut Work, tool: &Tool, value: &Value, customer: Option<&str>, outside: bool, read: &mut Task) -> Result<(), String> {
+    /// Remembers whose data this is and where each customer can be reached. `reached` collects the addresses and the
+    /// phone numbers of one record.
+    #[allow(clippy::too_many_arguments)]
+    fn record_private(
+        &self,
+        w: &mut Work,
+        tool: &Tool,
+        value: &Value,
+        customer: Option<&str>,
+        outside: bool,
+        read: &mut Task,
+        reached: &mut Reached,
+    ) -> Result<(), String> {
         match value {
-            Value::Array(items) => items.iter().try_for_each(|v| self.record_private(w, tool, v, customer, outside, read)),
+            Value::Array(items) => items.iter().try_for_each(|v| self.record_private(w, tool, v, customer, outside, read, reached)),
             Value::Object(map) => {
                 // What an outsider wrote cannot say whose record this is, or where that person can be reached.
                 // An empty name is nobody's: many records can have one.
                 let own = tool.customer.as_ref().filter(|_| !outside).and_then(|key| map.get(key)).and_then(scalar);
                 let own = own.filter(|name| !plain(name).is_empty());
                 let customer = own.as_deref().or(customer);
+                let mut mine = Reached::default();
+                let reached = if own.is_some() { &mut mine } else { reached };
                 for (key, inner) in map {
                     let outside = outside || tool.outside_fields.contains(key);
                     if tool.private.contains(key) {
@@ -877,10 +1137,23 @@ impl Engine {
                     }
                     if let (true, false, Some(customer)) = (tool.contact.contains(key), outside, customer) {
                         for address in values::leaves(inner).iter().filter_map(|text| contact(text)) {
+                            // An agent that writes an address into a record does not make it the customer's.
+                            if wrote_contact(w, &address)? && !w.customers_with_contact(&address)?.contains(customer) {
+                                continue;
+                            }
                             w.saw_contact(&address, customer)?;
+                            // An address counts to the last sign, and a phone number however it is written.
+                            let is_phone = !address.contains('@');
+                            let kind = if is_phone { &mut reached.phones } else { &mut reached.addresses };
+                            kind.extend(if is_phone { contact_mark(&address) } else { Some(address) });
                         }
                     }
-                    self.record_private(w, tool, inner, customer, outside, read)?;
+                    self.record_private(w, tool, inner, customer, outside, read, reached)?;
+                }
+                if let Some(customer) = own.as_deref() {
+                    // One record can hold several. An address and a phone number can both be right.
+                    w.compare_contacts(customer, "address", &mine.addresses)?;
+                    w.compare_contacts(customer, "phone", &mine.phones)?;
                 }
                 Ok(())
             }
@@ -954,42 +1227,218 @@ impl Engine {
 
     // ---------- What staff do ----------
 
-    /// A member of staff answers a request. `print` is what their screen showed them.
+    /// A member of staff answers a request. `print` is what their screen showed them. A yes needs it, so that
+    /// nobody says yes to something that changed a moment ago. A no is always welcome.
     pub fn answer(&self, id: &str, print: &str, staff: &str, yes: bool) -> Result<(), String> {
         let now = self.now();
         self.store().work(|w| {
-            let request = w.approval(id)?.ok_or("There is no such request.")?;
-            if request.print != print {
-                return Err("The request is not the one you were shown.".into());
-            }
+            let mut request = w.approval(id)?.ok_or("There is no such request.")?;
             if now - request.at >= DAY || !w.move_approval(id, "waiting", if yes { "yes" } else { "no" }, Some(staff), now)? {
                 return Err("This request is no longer waiting.".into());
             }
-            let body = json!({ "approval": id, "by": staff, "answer": if yes { "yes" } else { "no" }, "action": request.event });
+            let mut body = json!({ "approval": id, "by": staff, "answer": if yes { "yes" } else { "no" }, "action": request.event });
+            if yes {
+                let open = self.open_requests(w, now)?;
+                let shown = self.bring_up_to_date(w, &mut request, &open, now)?;
+                if shown.print(&request.print) != print {
+                    return Err(CHANGED.into());
+                }
+                request.request["shown"] = json!(shown);
+                w.set_request(id, &request.request)?;
+                body["shown"] = json!(shown);
+            }
             w.log(now, "answer", &request.agent, &request.tool, "", &body)?;
+            if !yes {
+                let tool = self.config.tools.get(&request.tool);
+                let about = tool.map(|tool| self.asks_about(tool, &request.request["args"])).unwrap_or_default();
+                w.refuse(&request.agent, &about.into_iter().map(|(_, one)| one).collect(), staff, now)?;
+                if w.refusals(&request.agent, now - HOUR)? >= NOES && w.closed_since(&request.agent)?.is_none() {
+                    w.close(&request.agent, now)?;
+                    w.log(now, "closed", &request.agent, "", "", &json!({ "noes": NOES }))?;
+                }
+            }
             Ok(())
         })?;
         self.answered.notify_waiters();
         Ok(())
     }
 
-    /// The requests that wait for a person, ready for the screen.
+    /// What a question is about: the account, the order, each address and what is to be deleted, but never the amount.
+    /// Next to each is the name under which a no to it is remembered.
+    fn asks_about(&self, tool: &Tool, args: &Value) -> BTreeSet<(&'static str, String)> {
+        let leaves = |path: &String| values::at(args, path).map(values::leaves).unwrap_or_default();
+        let mut about = BTreeSet::new();
+        for (what, path) in [("account", &tool.account), ("order", &tool.order)] {
+            for value in path.iter().flat_map(leaves) {
+                // However it is written, it is the same one.
+                let name = Some(plain(&value)).filter(|name| !name.is_empty()).unwrap_or(value);
+                about.insert((what, format!("{what} {name}")));
+            }
+        }
+        if tool.action == Action::SendOut {
+            about.extend(self.reaches(tool, args).into_iter().map(|place| ("address", format!("address {place}"))));
+        }
+        // Several arguments describe one thing together, such as a kind and a number. In a list, each is one.
+        let given = tool.items.iter().filter_map(|path| values::at(args, path)).map(|value| {
+            let leaves = values::leaves(value);
+            let names = if leaves.is_empty() { values::all_text(value) } else { leaves }; // names can stand in the keys
+            names.iter().map(|name| one_path(name)).filter(|name| !name.is_empty()).collect::<BTreeSet<String>>()
+        });
+        let given: Vec<BTreeSet<String>> = given.filter(|names| !names.is_empty()).collect();
+        let items = if given.iter().map(BTreeSet::len).product::<usize>() <= 1000 {
+            let add = |all: Vec<String>, names: &BTreeSet<String>| {
+                all.iter().flat_map(|one| names.iter().map(move |name| format!("{one}\n{name}"))).collect()
+            };
+            given.iter().fold(vec![String::new()], add)
+        } else {
+            given.into_iter().flatten().collect()
+        };
+        about.extend(items.into_iter().filter(|item| !item.is_empty()).map(|item| ("item", format!("item {item}"))));
+        about
+    }
+
+    /// Everybody whom a message reaches. A copy to our own archive is in every mail, so our own places only count if
+    /// there is nobody else. Then the question can also be about a link.
+    fn reaches(&self, tool: &Tool, args: &Value) -> BTreeSet<String> {
+        let is_own = |a: &Address| self.config.company.destinations.iter().any(|entry| a.is(entry));
+        let mut places: Vec<String> = tool.destination.iter().filter_map(|path| values::at(args, path)).flat_map(values::leaves).collect();
+        places.extend(values::all_text(args).iter().flat_map(|text| hidden_copies(text)));
+        let (own, others): (Vec<_>, Vec<_>) = places.iter().partition(|place| Address::read(place).is_some_and(|a| is_own(&a)));
+        if !others.is_empty() {
+            return others.into_iter().map(|place| one_place(place)).collect();
+        }
+        let mut rest = args.clone();
+        tool.destination.iter().for_each(|path| values::set(&mut rest, path, Value::Null));
+        let links = std::cell::RefCell::new(BTreeSet::new());
+        for text in values::all_text(&rest) {
+            let note = |place: &Address| {
+                if !is_own(place) {
+                    links.borrow_mut().insert(place.whole().to_owned());
+                }
+                true
+            };
+            if link::leads_elsewhere(&text, &note) {
+                links.borrow_mut().insert("a link that nobody can read".into());
+            }
+        }
+        let links = links.into_inner();
+        if links.is_empty() { own.into_iter().map(|place| one_place(place)).collect() } else { links }
+    }
+
+    /// The agents that somebody said no to in the last hour, and those that can ask nothing.
+    pub fn held_back(&self) -> Result<Vec<store::HeldBack>, String> {
+        let since = self.now() - HOUR;
+        self.store().work(|w| w.held_back(since))
+    }
+
+    /// Staff let this agent ask again, also about what they said no to.
+    pub fn let_ask_again(&self, agent: &str, staff: &str) -> Result<(), String> {
+        let now = self.now();
+        self.store().work(|w| {
+            if !w.open_again(agent)? {
+                return Err("This agent can ask already.".into());
+            }
+            w.log(now, "opened", agent, "", "", &json!({ "by": staff })).map(drop)
+        })
+    }
+
+    /// Must the person type their password again before they say yes to this?
+    pub fn needs_password(&self, id: &str) -> Result<bool, String> {
+        Ok(self.store().approval(id)?.is_some_and(|a| changes_where_money_goes(&a.request)))
+    }
+
+    /// The requests that wait for a person, ready for the screen. Each `print` stands for the action and for
+    /// everything that is shown about it.
     pub fn waiting(&self) -> Result<Vec<Approval>, String> {
         let now = self.now();
         self.store().work(|w| {
-            let mut all = w.waiting()?;
-            all.retain(|a| now - a.at < DAY);
-            for request in all.iter_mut().map(|a| &mut a.request) {
-                // More money may have gone to the same place since the agent asked.
-                if let Some(target) = request["target"].as_str() {
-                    request["facts"]["sent_last_24h"] = json!(w.sent_since(target, now - DAY)?);
-                }
-                if let Some(request) = request.as_object_mut() {
+            let open = self.open_requests(w, now)?;
+            let mut all = open.clone();
+            all.retain(|a| a.status == "waiting");
+            // Twenty drafts must not hide one payment. Of two that are alike, the older one comes first.
+            all.sort_by_key(|a| match store::part(&a.request["facts"], "action") {
+                Some(Action::PayeeChange) => 0,
+                Some(Action::Pay) => 1,
+                Some(Action::Refund) => 2,
+                Some(Action::Delete) => 3,
+                _ => 4,
+            });
+            for a in &mut all {
+                a.print = self.bring_up_to_date(w, a, &open, now)?.print(&a.print);
+                if let Some(request) = a.request.as_object_mut() {
                     request.remove("target");
+                    request.remove("order");
                 }
-                for_a_screen(request);
+                for_a_screen(&mut a.request);
             }
             Ok(all)
+        })
+    }
+
+    /// Everything that waits, or has a yes that still counts.
+    fn open_requests(&self, w: &Work, now: i64) -> Result<Vec<Approval>, String> {
+        let valid = self.settings.approval_valid_minutes * MINUTE;
+        let mut all = w.open_requests()?;
+        all.retain(|a| if a.status == "yes" { now - a.answered_at.unwrap_or(a.at) <= valid } else { now - a.at < DAY });
+        Ok(all)
+    }
+
+    /// A request is asked at one moment and read at another. This adds what happened since, and what else waits
+    /// for the same account or order, and returns everything that a yes would rest on.
+    fn bring_up_to_date(&self, w: &Work, a: &mut Approval, open: &[Approval], now: i64) -> Result<Shown, String> {
+        let tool = self.config.tools.get(&a.tool);
+        let id = a.id.clone();
+        let others = |key: &str, mine: &Option<String>| -> BTreeMap<String, i64> {
+            let same = open.iter().filter(|o| o.id != id && mine.as_ref().is_some_and(|mine| o.request[key] == **mine));
+            same.map(|o| (o.id.clone(), amount_in(&o.request["facts"]))).collect()
+        };
+        let sum = |all: &BTreeMap<String, i64>| all.values().fold(0i64, |sum, amount| sum.saturating_add(*amount));
+        let request = &mut a.request;
+        let (target, order) = (request["target"].as_str().map(str::to_owned), request["order"].as_str().map(str::to_owned));
+        let sent = target.as_ref().map(|t| sent_around(w, t, request["due"].as_i64(), now)).transpose()?.flatten();
+        let refunded = order.as_ref().map(|o| all_sent(w, o)).transpose()?.flatten();
+        let (open_for_account, open_for_order) = (others("target", &target), others("order", &order));
+        let (to_account, to_order) = (sum(&open_for_account), sum(&open_for_order));
+        let touched = w.used_since(&tool.map(|t| names_in(t, &request["args"])).unwrap_or_default(), a.event)?;
+
+        if request["facts"].get("sent_last_24h").is_some() {
+            request["facts"]["sent_last_24h"] = json!(sent);
+        }
+        request["open"] = json!({ "account": to_account, "order": to_order });
+        // Some of it can go out on another day than it was ordered. Then the screens say so.
+        let lately = target.as_ref().map(|t| w.sent_since(t, now - DAY, NO_DAY)).transpose()?.flatten();
+        request["later"] = json!(sent != lately);
+        request["refunded"] = json!(refunded);
+        request["touched"] = json!(touched);
+        request["unseen"] = json!(tool.map(|t| t.unseen.clone()).unwrap_or_default());
+        request["password"] = json!(changes_where_money_goes(request));
+
+        // Which reasons would there be if everything went ahead that waits or has a yes?
+        let mut facts: Option<Facts> = store::part(request, "facts");
+        if let Some(facts) = &mut facts {
+            // A sum that no number can hold would stop the rules, and they are needed for the other reasons.
+            let most = i64::MAX - facts.amount.unwrap_or(0).max(0);
+            facts.sent_last_24h = facts.sent_last_24h.and(sent).map(|s| s.saturating_add(to_account).min(most));
+            if facts.above_order_total.is_some() {
+                let refunded = refunded.map(|r| r.saturating_add(to_order));
+                facts.above_order_total = Some(above(request["order_total"].as_i64(), refunded, facts.amount));
+            }
+            let together = self.rules.decide(facts, &self.settings);
+            if together.verdict == Verdict::Ask {
+                request["findings"] = json!(together.findings);
+            }
+        }
+        let asks = |f: &&Value| f["verdict"] == json!(Verdict::Ask);
+        let reasons = request["findings"].as_array().into_iter().flatten().filter(asks).filter_map(|f| f["rule"].as_str().map(str::to_owned));
+        Ok(Shown {
+            reasons: reasons.collect(),
+            sent,
+            open_for_account,
+            refunded,
+            open_for_order,
+            added_by: facts.and_then(|f| f.added_by.or(f.added_by_other)),
+            replaces: request["replaces"].clone(),
+            touched: touched.map(|t| t.event),
         })
     }
 
@@ -1018,8 +1467,7 @@ impl Engine {
 
     /// The tools with which the gate itself looks up accounts and orders.
     pub fn lookups(&self) -> impl Iterator<Item = &String> {
-        let suppliers = self.config.suppliers.iter().map(|s| &s.from);
-        suppliers.chain(self.config.orders.iter().map(|o| &o.from)).filter_map(|from| from.tool.as_ref())
+        self.config.sources().filter_map(|from| from.tool.as_ref())
     }
 
     /// Every tool as its server describes it now. Staff read this before they approve it.
@@ -1039,7 +1487,17 @@ struct Ruled {
     decision: Decision,
     args: Value,
     waiting: Option<String>,
-    refused_by: Option<String>,
+    /// Why nobody is asked, if somebody said no before.
+    refusal: Option<String>,
+}
+
+/// This needs a person, but the agent was told no too often to ask one. The reasons stay in the log.
+fn closed(mut decision: Decision) -> Decision {
+    let reason = format!("Staff said no to this agent {NOES} times within an hour. It can ask for nothing until they open it again.");
+    let finding =
+        Finding { rule: "gate.agent_closed".into(), verdict: Verdict::Block, check: Check::Permission, promise: None, reason: reason.clone() };
+    decision.findings.insert(0, finding);
+    Decision { verdict: Verdict::Block, decided_by: Check::Permission, reason, ..decision }
 }
 
 fn stopped(event: i64, decision: Decision) -> Outcome {
@@ -1071,8 +1529,9 @@ fn text_label(w: &Work, task: &Task, texts: &[String]) -> Result<Label, String> 
     Ok(label)
 }
 
-/// The route a value took in the last day. If no tool returned it in that time, the route begins with
-/// the first tool that ever did, so that an old value does not look made up.
+/// The route a value took in the last day. However old they are, it also has the first tool that returned
+/// the value, and the first time that the least trusted of its writers did. An agent that waits for a day
+/// must not make a stranger's account look like ours.
 fn route(w: &Work, value: &str, now: i64, most: usize) -> Result<Vec<Sighting>, String> {
     if value.is_empty() {
         return Ok(vec![]);
@@ -1081,12 +1540,311 @@ fn route(w: &Work, value: &str, now: i64, most: usize) -> Result<Vec<Sighting>, 
     if route.is_empty() {
         route = w.trace(value, i64::MIN, most)?;
     }
-    if !route.iter().any(|s| s.how == "returned")
-        && let Some(first) = w.first_read(value)?
-    {
-        route.insert(0, first);
+    for early in [w.first_read(value)?, w.least_trusted_read(value)?].into_iter().flatten() {
+        if !route.contains(&early) {
+            route.push(early);
+        }
     }
+    route.sort_by_key(|s| s.event);
     Ok(route)
+}
+
+/// The same for the values that do not say where something goes, such as a name or a reference. The person
+/// reads these too, and must not take them for ours.
+fn other_routes(w: &Work, tool: &Tool, args: &Value, now: i64) -> Result<Routes, String> {
+    let mut routes = Routes::new();
+    let targets: BTreeSet<&str> = tool.targets().collect();
+    for path in tool.described().filter(|path| !targets.contains(path)) {
+        for value in values::at(args, path).map(values::leaves).unwrap_or_default().iter().take(MOST_TARGETS) {
+            // A long text is a message, which no tool returns as one value.
+            let route = if value.len() > 200 { vec![] } else { route(w, &plain(value), now, 2)? };
+            routes.entry(path.to_owned()).or_default().push(route);
+        }
+    }
+    Ok(routes)
+}
+
+/// The names under which a file can turn up: the whole text, and the last part of a path. In a link, a question
+/// mark or a number sign can follow the name, and on Windows a colon can. In `invoice:991` the first word is not
+/// a name: it has no ending, and only one colon follows.
+fn names_of(text: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for text in [text, &percent_encoding::percent_decode_str(text).decode_utf8_lossy()] {
+        let last = path_of(text).last().copied().unwrap_or_default();
+        let bare = last.split(['?', '#']).next().unwrap_or_default();
+        let (before, after) = bare.split_once(':').unwrap_or((bare, ""));
+        let drive = if before.chars().count() == 1 { after } else { "" };
+        let file = if before.contains('.') || after.starts_with(':') { before } else { "" };
+        names.extend([text, last, bare, drive, file].map(plain));
+    }
+    names.retain(|name| !name.is_empty() && name.len() <= 1000);
+    names
+}
+
+/// The folders that this path goes through, each as `/NAME`. No path is longer than this on any system, so the
+/// slashes in a long message are not folders.
+fn folders_of(text: &str) -> Vec<String> {
+    let mut parts = path_of(text);
+    if parts.iter().map(|part| part.len() + 1).sum::<usize>() > 4096 {
+        return vec![];
+    }
+    parts.pop();
+    parts.into_iter().map(|part| format!("/{}", plain(part))).collect()
+}
+
+/// The parts of a path, once `.` and `..` are worked out.
+fn path_of(text: &str) -> Vec<&str> {
+    let mut parts = vec![];
+    for part in text.split(['/', '\\']).map(str::trim) {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    parts
+}
+
+/// One name for whoever gets a message, however the agent writes the address.
+fn one_place(text: &str) -> String {
+    if let Some(known) = contact(text).or_else(|| Address::read(text).map(|a| a.whole().to_owned())) {
+        return known;
+    }
+    let url = text.contains("://").then(|| reqwest::Url::parse(text.trim()).ok()).flatten();
+    let host = url.as_ref().and_then(|url| url.host_str()).map(|host| host.trim_end_matches('.').to_lowercase());
+    let people = address::people(text).into_iter().collect::<Vec<_>>().join(" ").to_lowercase();
+    host.or(Some(people)).filter(|name| !name.is_empty()).unwrap_or_else(|| values::same(text))
+}
+
+/// One spelling for the path of a file, or for any other name of a thing.
+fn one_path(text: &str) -> String {
+    let text = percent_encoding::percent_decode_str(text).decode_utf8_lossy();
+    values::same(&path_of(&text).join("/"))
+}
+
+/// What this action names without showing what is in it: a file that is sent, or something to delete.
+fn names_in(tool: &Tool, args: &Value) -> BTreeSet<String> {
+    let deleted = tool.items.iter().filter(|_| tool.action == Action::Delete);
+    let all: Vec<String> = tool.unseen.iter().chain(deleted).filter_map(|path| values::at(args, path)).flat_map(values::leaves).collect();
+    let mut names: BTreeSet<String> = all.iter().flat_map(|text| names_of(text)).collect();
+    // It can be a folder, and something can be put in it. Or the folder that it is in is swapped for another.
+    names.extend(names.iter().map(|name| format!("/{name}")).collect::<Vec<_>>());
+    names.extend(all.iter().flat_map(|text| folders_of(text)).map(|folder| folder[1..].to_owned()));
+    if !names.is_empty() {
+        names.insert(ANY_NAME.into());
+    }
+    names
+}
+
+/// Every value could be the name of a file that this action changes, or of one in a folder. A file that is only
+/// sent stays as it is, so that one can go to two people. An amount is not a name.
+fn remember_names(w: &Work, tool: &Tool, args: &Value, used: &Use) -> Result<(), String> {
+    let no_name: BTreeSet<&String> = tool.unseen.iter().chain(&tool.amount).chain(&tool.currency).collect();
+    let given = tool.described().filter(|path| !no_name.iter().any(|no| *no == path)).filter_map(|path| values::at(args, path));
+    let (mut names, mut single) = (BTreeSet::new(), vec![]);
+    for value in given {
+        for text in values::all_text(value) {
+            // A short text can also be a list of names.
+            let list = text.split([',', ';', '\n', '"', '[', ']']).filter(|_| text.len() <= 1000);
+            for one in list.chain([text.as_str()]) {
+                names.extend(names_of(one));
+                names.extend(folders_of(one));
+            }
+        }
+        // A tool can take a name and its ending apart, such as "prices" and "application/pdf".
+        let parts = if value.is_object() { values::leaves(value) } else { scalar(value).into_iter().collect() };
+        single.extend(parts.iter().filter(|text| text.len() <= 255).filter_map(|text| path_of(text).last().map(|last| plain(last))));
+    }
+    // An ending has a letter. Otherwise page 1 with 200 lines would be the name "1200".
+    let endings: Vec<(usize, &String)> = single.iter().enumerate().filter(|(_, text)| text.chars().any(char::is_alphabetic)).collect();
+    let too_many = single.len() * endings.len() > MOST_NAMES;
+    for (i, name) in single.iter().enumerate().filter(|_| !too_many) {
+        names.extend(endings.iter().filter(|(j, _)| i != *j).map(|(_, ending)| format!("{name}{ending}")));
+    }
+    if too_many || names.len() > MOST_NAMES {
+        names = [ANY_NAME.to_owned()].into(); // too many to write down, so it could be any of them
+    }
+    names.iter().try_for_each(|name| w.use_name(name, used))
+}
+
+/// More names than this are not kept for one action.
+const MOST_NAMES: usize = 600;
+/// Stands for every name. No real one has a star, because [`plain`] takes it away.
+const ANY_NAME: &str = "*";
+
+/// What a lookup gave: its records, the fields in them that an outsider may fill in, and whether it worked.
+struct Looked<'a> {
+    records: Vec<Value>,
+    outside: Option<&'a BTreeSet<String>>,
+    clear: bool,
+}
+
+/// The records in this answer whose `key` field holds this value.
+fn rows_in(answer: &Looked, value: &str, key: &str) -> Result<Vec<Map<String, Value>>, String> {
+    let wanted = plain(value);
+    let is_it = |row: &&Map<String, Value>| !wanted.is_empty() && row.get(key).and_then(scalar).is_some_and(|v| plain(&v) == wanted);
+    let rows: Vec<_> = answer.records.iter().flat_map(|source| records_with(source, key, answer.outside)).filter(is_it).cloned().collect();
+    // An error that repeats the question is not a record.
+    if answer.clear || rows.is_empty() { Ok(rows) } else { Err("the lookup gave an error".into()) }
+}
+
+fn looked<'a>(answer: &Value, outside: Option<&'a BTreeSet<String>>) -> Looked<'a> {
+    let mut records = contents(answer).0;
+    if answer.get("structuredContent").is_some_and(|v| !v.is_null()) {
+        records.truncate(1); // the texts only repeat it
+    }
+    Looked { records, outside, clear: answer.get("isError") != Some(&json!(true)) }
+}
+
+/// The accounts that the supplier with this name has now. `None` if the answer does not say so clearly: a person
+/// must not read "no supplier with this name" because a lookup failed or a column has another name.
+fn replaced(answer: &Looked, name: &str, column: &str, s: &Suppliers) -> Option<Vec<Value>> {
+    // An empty list, and next to it nothing that could be a record or a problem.
+    fn is_empty_list(value: &Value) -> bool {
+        let says_nothing = |(key, v): (&String, &Value)| match v {
+            Value::Bool(yes) => match plain(key).as_str() {
+                "OK" | "SUCCESS" => *yes,
+                "ERROR" | "ISERROR" | "FOUND" | "MORE" | "HASMORE" => !yes,
+                _ => false,
+            },
+            Value::Number(n) => n.as_f64() == Some(0.0),
+            Value::String(text) => text.is_empty(),
+            Value::Null => true,
+            other => is_empty_list(other),
+        };
+        match value {
+            Value::Array(items) => items.is_empty(),
+            Value::Object(map) => map.iter().all(says_nothing) && map.values().any(|v| v.is_null() || is_empty_list(v)),
+            _ => false,
+        }
+    }
+    let rows: Vec<&Map<String, Value>> = answer.records.iter().flat_map(|source| records_with(source, column, answer.outside)).collect();
+    if !answer.clear || (rows.is_empty() && !answer.records.iter().any(is_empty_list)) {
+        return None;
+    }
+    let text = |row: &Map<String, Value>, key: &str| row.get(key).and_then(scalar).unwrap_or_default();
+    let same = rows.into_iter().filter(|row| plain(&text(row, column)) == plain(name));
+    let old: Vec<Value> = same.map(|row| json!({ "account": text(row, &s.account), "added_by": text(row, &s.added_by) })).collect();
+    old.iter().all(|old| old["account"] != "").then_some(old)
+}
+
+/// A new account for a supplier decides about every later payment, and so does a payment that repeats. Both need the
+/// password again.
+fn changes_where_money_goes(request: &Value) -> bool {
+    request["facts"]["action"] == json!(Action::PayeeChange) || request["facts"]["repeats"] == json!(true)
+}
+
+/// The later day on which this money goes out, or `None` for now. An error means that nobody can tell.
+fn due_day(tool: &Tool, args: &Value, now: i64) -> Result<Option<i64>, ()> {
+    let given = tool.date.as_ref().and_then(|path| values::at(args, path)).filter(|value| !values::is_nothing(value));
+    let day = given.map(|value| value.as_str().and_then(values::day).ok_or(())).transpose()?;
+    Ok(day.filter(|day| *day > now.div_euclid(DAY)))
+}
+
+/// What went to this account in the last 24 hours, and what goes there on the same day as this payment.
+fn sent_around(w: &Work, target: &str, due: Option<i64>, now: i64) -> Result<Option<i64>, String> {
+    let today = now.div_euclid(DAY);
+    // The bank's day can begin before or after ours, so for a payment that goes out now its neighbours count too.
+    w.sent_since(target, now - DAY, due.map_or(today - 1..=today + 1, |day| day..=day))
+}
+
+/// Everything that was ever paid back for this order.
+fn all_sent(w: &Work, order: &str) -> Result<Option<i64>, String> {
+    w.sent_since(order, i64::MIN, NO_DAY)
+}
+
+/// The cards in these cells, by name.
+fn cards_in<'a>(cells: impl Iterator<Item = &'a Value>) -> BTreeMap<String, String> {
+    let mut alike: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for cell in cells.flat_map(values::leaves) {
+        for card in cell.split([',', ';', '|']).map(str::trim).filter(|card| !plain(card).is_empty()) {
+            alike.entry(plain(card)).or_default().insert(card.to_owned());
+        }
+    }
+    let mut cards = BTreeMap::new();
+    for (name, written) in alike {
+        // Digits are the same card however they are grouped. In a processor's own code for a card, every sign counts.
+        if written.len() == 1 || name.bytes().all(|b| b.is_ascii_digit()) {
+            cards.extend(written.into_iter().next().map(|card| (name, card)));
+        } else {
+            cards.extend(written.into_iter().map(|card| (card.clone(), card)));
+        }
+    }
+    cards
+}
+
+/// The one card that the agent means: exactly this one, or the only one that is written almost like it.
+fn the_card<'a>(cards: &'a BTreeMap<String, String>, given: &str) -> Option<(&'a String, &'a String)> {
+    let mut alike = cards.iter().filter(|(_, card)| plain(card) == plain(given));
+    let exact = cards.iter().find(|(_, card)| card.as_str() == given.trim());
+    exact.or_else(|| alike.next().filter(|_| alike.next().is_none()))
+}
+
+/// The forms in which an address or a phone number is remembered once an agent wrote it. People leave out the
+/// country code and the first zero, so the last eight digits stand for a phone number.
+fn contact_mark(text: &str) -> Option<String> {
+    let name = plain(text);
+    let digits = name.chars().all(|c| c.is_ascii_digit());
+    match name.chars().count() {
+        long if digits && long >= 7 => Some(format!("phone {}", &name[long.saturating_sub(8)..])),
+        _ if !digits && text.contains('@') => Some(name),
+        _ => None,
+    }
+}
+
+fn wrote_contact(w: &Work, address: &str) -> Result<bool, String> {
+    contact_mark(address).map_or(Ok(false), |mark| w.did_agent_write(&mark))
+}
+
+/// Remembers every address and phone number that an agent hands to a tool which could keep it. Where a message goes
+/// does not count, because that is not written into anything.
+fn remember_contacts(w: &Work, tool: &Tool, args: &Value) -> Result<(), String> {
+    const MOST_PAIRS: usize = 10_000;
+    let mut rest = args.clone();
+    tool.destination.iter().for_each(|path| values::set(&mut rest, path, Value::Null));
+    let whole = values::all_text(&rest);
+    let mut marks = BTreeSet::new();
+    for text in whole.iter().flat_map(|text| values::decoded(text)) {
+        marks.extend(values::candidates(&text).iter().filter_map(|piece| contact_mark(piece)));
+        marks.extend(address::people(&text).iter().filter_map(|person| contact_mark(person)));
+    }
+    // The two halves can also stand in two arguments: `box` and `evil.example`, or `+91` and the number.
+    let part = |text: &String| {
+        let text = text.trim();
+        let is_number = text.chars().all(|c| c.is_ascii_digit() || "+-(). ".contains(c));
+        let short = !text.is_empty() && text.len() <= 64;
+        (short && (is_number || !text.contains(char::is_whitespace))).then(|| if is_number { plain(text) } else { text.to_owned() })
+    };
+    let parts: Vec<String> = whole.iter().filter_map(part).collect();
+    // With very many values, only those that stand near each other: the work must stay small.
+    let near = (MOST_PAIRS / parts.len().max(1)).max(2);
+    for (i, a) in parts.iter().enumerate() {
+        for b in &parts[i.saturating_sub(near / 2)..(i + near / 2 + 1).min(parts.len())] {
+            let host = b.trim_start_matches('@');
+            let address = if host.contains('.') && !a.contains('@') { format!("{a}@{host}") } else { format!("{a}{b}") };
+            marks.extend(contact_mark(&address));
+        }
+    }
+    // A phone number can also have three or four parts.
+    let numbers: Vec<&str> = parts.iter().map(String::as_str).filter(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).collect();
+    for run in numbers.windows(3).chain(numbers.windows(4)) {
+        marks.extend(contact_mark(&run.concat()));
+    }
+    marks.iter().try_for_each(|mark| w.agent_wrote(mark))
+}
+
+/// Would the refunds for one order come to more than the customer paid? If any of the three cannot be read, a
+/// person decides.
+fn above(paid: Option<i64>, back: Option<i64>, amount: Option<i64>) -> bool {
+    match (paid, back, amount) {
+        (Some(paid), Some(back), Some(amount)) => back.checked_add(amount).is_none_or(|all| all > paid),
+        _ => true,
+    }
+}
+
+/// The amount in the facts of a request. One that nobody could read counts as the whole limit.
+fn amount_in(facts: &Value) -> i64 {
+    facts["amount"].as_i64().filter(|a| *a > 0).or(facts["limit"].as_i64()).unwrap_or(i64::MAX)
 }
 
 /// Every single value that says where the money, data or deletion goes, and its argument.
@@ -1103,12 +1861,19 @@ fn roles(tool: Option<&Tool>) -> Value {
 /// Puts each target next to its own route, so that no screen has to work out which belongs to which.
 pub fn for_a_screen(action: &mut Value) {
     values::numbers_to_text(&mut action["args"]);
-    let mut targets = vec![];
-    for (path, routes) in action["routes"].as_object().into_iter().flatten() {
-        let found = values::at(&action["args"], path).map(values::leaves).unwrap_or_default();
-        targets.extend(found.into_iter().enumerate().map(|(i, value)| json!({ "path": path, "value": value, "route": routes[i] })));
+    let each = |all: &Value| {
+        let mut list = vec![];
+        for (path, routes) in all.as_object().into_iter().flatten() {
+            let found = values::at(&action["args"], path).map(values::leaves).unwrap_or_default();
+            list.extend(found.into_iter().enumerate().map(|(i, value)| json!({ "path": path, "value": value, "route": routes[i] })));
+        }
+        json!(list)
+    };
+    let (targets, others) = (each(&action["routes"]), action.get("others").map(each));
+    action["targets"] = targets;
+    if let Some(others) = others {
+        action["others"] = others;
     }
-    action["targets"] = json!(targets);
     if let Some(action) = action.as_object_mut() {
         action.remove("routes");
     }
@@ -1233,6 +1998,39 @@ fn contents(result: &Value) -> (Vec<Value>, Vec<String>) {
     (records, texts)
 }
 
+/// Is there a record in it, and not only a word such as `{"found": 0}`? A record has at least two values.
+fn has_a_record(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(has_a_record),
+        Value::Object(map) => map.values().filter(|v| scalar(v).is_some()).count() >= 2 || map.values().any(has_a_record),
+        _ => false,
+    }
+}
+
+/// The names of all fields with something in them, except in what the settings call private or written by outsiders.
+fn open_fields<'a>(value: &'a Value, tool: &Tool, out: &mut BTreeSet<&'a str>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|v| open_fields(v, tool, out)),
+        Value::Object(map) => {
+            for (key, v) in map.iter().filter(|(key, _)| !tool.private.contains(*key) && !tool.outside_fields.contains(*key)) {
+                if !v.is_boolean() && !values::leaves(v).iter().all(|text| text.trim().is_empty()) {
+                    out.insert(key);
+                }
+                open_fields(v, tool, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn has_field(value: &Value, field: &str) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(|v| has_field(v, field)),
+        Value::Object(map) => map.contains_key(field) || map.values().any(|v| has_field(v, field)),
+        _ => false,
+    }
+}
+
 /// Calls `each` with every single value, and whether an outsider could have written it. Everything
 /// inside an outside field counts, however deep.
 fn fields(value: &Value, outside: bool, outside_fields: &BTreeSet<String>, each: &mut impl FnMut(bool, &str)) {
@@ -1331,6 +2129,65 @@ fn built_in_definition(name: &str) -> Option<Value> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_clear_answer_says_that_a_supplier_is_new() {
+        let file = |name: &str| Suppliers {
+            from: Source { file: None, tool: None, argument: None },
+            account: "account".into(),
+            added_by: "added_by".into(),
+            staff: BTreeSet::new(),
+            name: Some(name.into()),
+            by_name: None,
+        };
+        let ask = |result: Value| replaced(&looked(&result, None), "Blue Kite", "name", &file("name")).map(|all| all.len());
+        let gives = |found: Value| json!({ "structuredContent": found });
+        for (result, wanted) in [
+            (gives(json!({ "suppliers": [{ "name": "blue kite", "account": "1", "added_by": "Asha" }] })), Some(1)),
+            (gives(json!([{ "name": "Red Barn", "account": "1" }])), Some(0)),
+            (gives(json!({ "suppliers": [] })), Some(0)),
+            (gives(json!({ "supplier": null })), Some(0)),
+            (gives(json!({ "error": "busy", "suppliers": [] })), None),
+            (gives(json!({ "success": true, "count": 0, "data": { "suppliers": [] }, "next": null })), Some(0)),
+            (gives(json!({ "has_more": false, "suppliers": [] })), Some(0)),
+            (gives(json!({ "success": false, "suppliers": [] })), None),
+            (gives(json!({ "has_more": true, "suppliers": [] })), None),
+            (gives(json!({ "errors": ["time-out"], "suppliers": [] })), None),
+            (gives(json!({ "status": "busy", "suppliers": [] })), None),
+            (gives(json!([{ "title": "Blue Kite", "account": "1", "contacts": [] }])), None),
+            (gives(json!({ "status": "busy" })), None),
+            (gives(json!([{ "title": "Blue Kite", "account": "1" }])), None),
+            (gives(json!([{ "name": "Blue Kite" }])), None),
+            (json!({ "isError": true, "structuredContent": [] }), None),
+            (json!({ "content": [{ "type": "text", "text": "No such supplier." }] }), None),
+            (json!({}), None),
+        ] {
+            assert_eq!(ask(result.clone()), wanted, "{result}");
+        }
+    }
+
+    #[test]
+    fn an_error_that_repeats_the_question_is_not_a_record() {
+        let ask = |answer: Value| rows_in(&looked(&answer, None), "9182 0044", "account").map(|rows| rows.len());
+        let record = json!({ "account": "91820044", "error": "not found" });
+        assert_eq!(ask(json!({ "structuredContent": record })), Ok(1));
+        assert!(ask(json!({ "structuredContent": record, "isError": true })).is_err());
+        assert_eq!(ask(json!({ "structuredContent": { "error": "not found" }, "isError": true })), Ok(0));
+    }
+
+    #[test]
+    fn a_name_is_found_however_it_is_written() {
+        let has = |text: &str, name: &str| names_of(text).contains(name);
+        for text in ["prices.pdf", "a/b/prices.pdf#page=2", "C:prices.pdf", "prices.pdf:notes", "x/prices%2Epdf?v=2"] {
+            assert!(has(text, "PRICESPDF"), "{text}");
+        }
+        assert!(has("README::$DATA", "README"));
+        assert!(!has("invoice:991", "INVOICE") && !has("invoice:991", "991"), "the kind of a thing is not its name");
+        // One text cannot fill the memory with names, and the slashes in a long message are not folders.
+        assert!(names_of(&"ab#".repeat(50_000)).len() < 8);
+        assert!(folders_of(&"word/".repeat(1000)).is_empty());
+        assert_eq!(folders_of(&format!("{}reports/new.txt", "./".repeat(5000))), ["/REPORTS"]);
+    }
 
     #[test]
     fn suppliers_are_read_from_a_spreadsheet_file() {

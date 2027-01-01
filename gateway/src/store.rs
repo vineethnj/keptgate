@@ -10,6 +10,7 @@ use rusqlite::{OpenFlags, OptionalExtension, Transaction, TransactionBehavior, p
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -33,15 +34,29 @@ CREATE TABLE IF NOT EXISTS private (
   length INTEGER NOT NULL, roll INTEGER NOT NULL, mark TEXT NOT NULL, field TEXT NOT NULL, customer TEXT NOT NULL,
   PRIMARY KEY (mark, field, customer)) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS contact (mark TEXT NOT NULL, customer TEXT NOT NULL, PRIMARY KEY (mark, customer)) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS reached (
+  customer TEXT NOT NULL, kind TEXT NOT NULL, mark TEXT NOT NULL, PRIMARY KEY (customer, kind, mark)) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS doubted (customer TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS written (mark TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS task (agent TEXT PRIMARY KEY, at INTEGER NOT NULL, state TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS sent (target TEXT NOT NULL, at INTEGER NOT NULL, amount INTEGER NOT NULL, event INTEGER NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS sent_target ON sent (target, at);
+CREATE TABLE IF NOT EXISTS due (event INTEGER PRIMARY KEY, day INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS approval (
   id TEXT PRIMARY KEY, at INTEGER NOT NULL, print TEXT NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL,
   request TEXT NOT NULL, event INTEGER NOT NULL, status TEXT NOT NULL, answered_by TEXT, answered_at INTEGER) STRICT;
 CREATE INDEX IF NOT EXISTS approval_print ON approval (print, at);
+CREATE TABLE IF NOT EXISTS refused (agent TEXT NOT NULL, mark TEXT NOT NULL, at INTEGER NOT NULL, staff TEXT NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS refused_agent ON refused (agent, mark, at);
+CREATE TABLE IF NOT EXISTS closed (agent TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS field (tool TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tool, name)) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS note (
   id INTEGER PRIMARY KEY, at INTEGER NOT NULL, writer TEXT NOT NULL, reader TEXT, state TEXT NOT NULL, text TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS used (
+  mark TEXT NOT NULL, event INTEGER NOT NULL, at INTEGER NOT NULL, agent TEXT NOT NULL, tool TEXT NOT NULL,
+  ended INTEGER NOT NULL, PRIMARY KEY (mark, event)) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS used_event ON used (event);
+CREATE INDEX IF NOT EXISTS used_open ON used (mark, event) WHERE ended = 0;
 CREATE TABLE IF NOT EXISTS agent_key (hash TEXT PRIMARY KEY, agent TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS staff (name TEXT PRIMARY KEY, password TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 ";
@@ -81,6 +96,22 @@ pub struct Sighting {
     pub label: Label,
 }
 
+/// The name under which the gate remembers that an agent wrote this private value somewhere.
+fn moved(mark: &str) -> String {
+    format!("private {mark}")
+}
+
+/// An action that used a name, such as the name of a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Use {
+    pub event: i64,
+    pub at: i64,
+    pub agent: String,
+    pub tool: String,
+    /// Has it ended, as far as the gate knows? Until then it can still change something.
+    pub ended: bool,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Line {
     pub id: i64,
@@ -107,11 +138,30 @@ pub struct Approval {
     pub answered_at: Option<i64>,
 }
 
+/// An agent that somebody said no to.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HeldBack {
+    pub agent: String,
+    /// Since when it can ask nothing at all. Without it, only what somebody said no to is closed.
+    pub closed_at: Option<i64>,
+    pub last_no: Option<i64>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Note {
     pub writer: String,
     pub state: Task,
     pub text: String,
+}
+
+/// Stands for one no, whatever it was about. No fingerprint is empty.
+const NO: &str = "";
+/// Stands for any record that a tool returned. No field in the settings has this name.
+const ANY_FIELD: &str = "\0any";
+
+/// The same, for the names that the settings had at that time. After a correction, nothing is known yet.
+fn any_field(named: &[&str]) -> String {
+    format!("{ANY_FIELD} {}", named.join("\n"))
 }
 
 pub struct Store {
@@ -196,6 +246,16 @@ impl Store {
 
     pub fn approval(&self, id: &str) -> Result<Option<Approval>> {
         self.db.query_row("SELECT * FROM approval WHERE id = ?1", [id], approval).optional().map_err(sql)
+    }
+
+    /// Has this tool returned a record yet, and which fields did its records have? Only those are kept that the
+    /// settings name, or that sound like the data of a person.
+    pub fn fields_of(&self, tool: &str, named: &[&str]) -> Result<Option<BTreeSet<String>>> {
+        let mut q = self.db.prepare_cached("SELECT name FROM field WHERE tool = ?1").map_err(sql)?;
+        let mut names: BTreeSet<String> = q.query_map([tool], |r| r.get(0)).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)?;
+        let looked = names.contains(&any_field(named));
+        names.retain(|name| !name.starts_with(ANY_FIELD));
+        Ok(looked.then_some(names))
     }
 
     pub fn agent_for_key(&self, key: &str) -> Result<Option<String>> {
@@ -292,6 +352,60 @@ impl Work<'_> {
         q.query_row([self.marker.mark(plain)], sighting).optional().map_err(sql)
     }
 
+    /// The first time that the least trusted of all writers gave this value to a tool, also inside a longer number.
+    pub fn least_trusted_read(&self, plain: &str) -> Result<Option<Sighting>> {
+        let mut q = self
+            .tx
+            .prepare_cached(
+                "SELECT event, at, agent, tool, how, label FROM seen WHERE mark = ?1 AND how IN ('returned', 'part')
+                 ORDER BY CASE label WHEN 'unknown' THEN 0 WHEN 'outside' THEN 1 WHEN 'customer' THEN 2 WHEN 'system' THEN 3 ELSE 4 END, event LIMIT 1",
+            )
+            .map_err(sql)?;
+        q.query_row([self.marker.mark(plain)], sighting).optional().map_err(sql)
+    }
+
+    /// The least trusted label that this value had when an agent sent it to a tool. A tool that returns it
+    /// later may only give back what the agent wrote. `keeps` says which tools could have kept it.
+    pub fn label_when_sent(&self, plain: &str, keeps: impl Fn(&str) -> bool) -> Result<Option<Label>> {
+        let mut q = self.tx.prepare_cached("SELECT DISTINCT tool, label FROM seen WHERE mark = ?1 AND how = 'sent'").map_err(sql)?;
+        let sent = q.query_map([self.marker.mark(plain)], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(sql)?;
+        let sent = sent.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
+        Ok(sent.iter().filter(|(tool, _)| keeps(tool)).map(|(_, label)| label_from(label)).min())
+    }
+
+    /// Remembers that an action used this name.
+    pub fn use_name(&self, name: &str, used: &Use) -> Result<()> {
+        self.run(
+            "INSERT OR IGNORE INTO used VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![self.marker.mark(name), used.event, used.at, used.agent, used.tool, used.ended],
+        )
+        .map(drop)
+    }
+
+    /// An action has ended, so whatever it did to a file is done only now.
+    pub fn used_until(&self, action: i64, ended: i64, now: i64) -> Result<()> {
+        self.run("UPDATE used SET event = ?2, at = ?3, ended = 1 WHERE event = ?1", params![action, ended, now]).map(drop)
+    }
+
+    /// The last action after this one that used one of these names. One that began earlier and has not ended
+    /// counts too.
+    pub fn used_since(&self, names: &BTreeSet<String>, event: i64) -> Result<Option<Use>> {
+        let mut q = self
+            .tx
+            .prepare_cached(
+                "SELECT event, at, agent, tool, ended FROM used WHERE mark = ?1 AND event > ?2
+                 UNION ALL SELECT event, at, agent, tool, ended FROM used WHERE mark = ?1 AND ended = 0 ORDER BY event DESC LIMIT 1",
+            )
+            .map_err(sql)?;
+        let mut last: Option<Use> = None;
+        for name in names {
+            let read = |r: &rusqlite::Row| Ok(Use { event: r.get(0)?, at: r.get(1)?, agent: r.get(2)?, tool: r.get(3)?, ended: r.get(4)? });
+            let used = q.query_row(params![self.marker.mark(name), event], read).optional().map_err(sql)?;
+            last = last.into_iter().chain(used).max_by_key(|u| u.event);
+        }
+        Ok(last)
+    }
+
     /// Remembers that a value was seen.
     pub fn saw(&self, plain: &str, seen: &Sighting) -> Result<()> {
         let mark = self.marker.mark(plain);
@@ -315,14 +429,22 @@ impl Work<'_> {
             .map_err(sql)
     }
 
-    pub fn waiting(&self) -> Result<Vec<Approval>> {
-        waiting(&self.tx)
+    /// Every request that waits for an answer, or has a yes that nobody used yet.
+    pub fn open_requests(&self) -> Result<Vec<Approval>> {
+        let mut q = self.tx.prepare_cached("SELECT * FROM approval WHERE status IN ('waiting', 'yes') ORDER BY at, rowid").map_err(sql)?;
+        q.query_map([], approval).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
+    /// This private value stands in the record of `owner`. If it was somebody else's before, and an agent has written it
+    /// into some system since, it stays only theirs: the agent may have put it there.
     pub fn saw_private(&mut self, value: &str, owner: &Owner) -> Result<()> {
         for form in PrivateIndex::forms(value) {
             let (length, roll) = self.marker.quick(&form);
             let mark = self.marker.mark(&form);
+            let others = self.private.owners(length, roll, &mark).is_some_and(|all| all.iter().all(|o| o.customer != owner.customer));
+            if others && self.did_agent_write(&moved(&mark))? {
+                continue;
+            }
             self.run(
                 "INSERT OR IGNORE INTO private VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![length as i64, roll as i64, mark, owner.field, owner.customer.as_deref().unwrap_or("")],
@@ -341,10 +463,46 @@ impl Work<'_> {
         q.query_map([self.marker.mark(address)], |r| r.get(0)).map_err(sql)?.collect::<rusqlite::Result<_>>().map_err(sql)
     }
 
+    /// Remembers an address or phone number that an agent wrote into some system.
+    pub fn agent_wrote(&self, contact: &str) -> Result<()> {
+        self.run("INSERT OR IGNORE INTO written VALUES (?1)", [self.marker.mark(contact)]).map(drop)
+    }
+
+    /// Remembers which private values an agent hands to a tool that could keep them.
+    pub fn agent_moved(&self, texts: &[String]) -> Result<()> {
+        self.private.find_marks(self.marker, texts).keys().try_for_each(|mark| self.agent_wrote(&moved(mark)))
+    }
+
+    pub fn did_agent_write(&self, contact: &str) -> Result<bool> {
+        let mut q = self.tx.prepare_cached("SELECT count(*) FROM written WHERE mark = ?1").map_err(sql)?;
+        q.query_row([self.marker.mark(contact)], |r| r.get::<_, i64>(0)).map(|n| n > 0).map_err(sql)
+    }
+
+    /// One record of this customer has these contacts of one kind, such as email addresses. If no earlier record shares
+    /// one of them, the two could be about two people.
+    pub fn compare_contacts(&self, customer: &str, kind: &str, now: &BTreeSet<String>) -> Result<()> {
+        let mut q = self.tx.prepare_cached("SELECT mark FROM reached WHERE customer = ?1 AND kind = ?2").map_err(sql)?;
+        let known = q.query_map([customer, kind], |r| r.get(0)).map_err(sql)?.collect::<rusqlite::Result<BTreeSet<String>>>().map_err(sql)?;
+        let now: BTreeSet<String> = now.iter().map(|contact| self.marker.mark(contact)).collect();
+        if !known.is_empty() && !now.is_empty() && known.is_disjoint(&now) {
+            self.run("INSERT OR IGNORE INTO doubted VALUES (?1)", [customer])?;
+        }
+        now.iter().try_for_each(|mark| self.run("INSERT OR IGNORE INTO reached VALUES (?1, ?2, ?3)", [customer, kind, mark]).map(drop))
+    }
+
+    pub fn is_doubted(&self, customer: &str) -> Result<bool> {
+        let mut q = self.tx.prepare_cached("SELECT count(*) FROM doubted WHERE customer = ?1").map_err(sql)?;
+        q.query_row([customer], |r| r.get::<_, i64>(0)).map(|n| n > 0).map_err(sql)
+    }
+
+    /// What was sent since a moment, and what goes out on one of these days, however long ago it was ordered.
     /// `None` when the total is too large to work out.
-    pub fn sent_since(&self, target: &str, since: i64) -> Result<Option<i64>> {
-        let mut q = self.tx.prepare_cached("SELECT amount FROM sent WHERE target = ?1 AND at > ?2").map_err(sql)?;
-        let amounts = q.query_map(params![self.marker.mark(target), since], |r| r.get::<_, i64>(0)).map_err(sql)?;
+    pub fn sent_since(&self, target: &str, since: i64, days: RangeInclusive<i64>) -> Result<Option<i64>> {
+        let mut q = self
+            .tx
+            .prepare_cached("SELECT amount FROM sent WHERE target = ?1 AND (at > ?2 OR event IN (SELECT event FROM due WHERE day BETWEEN ?3 AND ?4))")
+            .map_err(sql)?;
+        let amounts = q.query_map(params![self.marker.mark(target), since, days.start(), days.end()], |r| r.get::<_, i64>(0)).map_err(sql)?;
         let mut total = Some(0i64);
         for amount in amounts {
             let amount = amount.map_err(sql)?;
@@ -357,11 +515,16 @@ impl Work<'_> {
         self.run("INSERT INTO sent VALUES (?1, ?2, ?3, ?4)", params![self.marker.mark(target), at, amount, event]).map(drop)
     }
 
+    /// The money for this action goes out on a later day.
+    pub fn goes_out_on(&self, event: i64, day: i64) -> Result<()> {
+        self.run("INSERT OR REPLACE INTO due VALUES (?1, ?2)", [event, day]).map(drop)
+    }
+
     /// The newest request with exactly these values that is waiting or was answered.
     pub fn approval_for(&self, print: &str) -> Result<Option<Approval>> {
         self.tx
             .query_row(
-                "SELECT * FROM approval WHERE print = ?1 AND status IN ('waiting', 'yes', 'no') ORDER BY at DESC, rowid DESC LIMIT 1",
+                "SELECT * FROM approval WHERE print = ?1 AND status IN ('waiting', 'yes', 'no', 'expired') ORDER BY at DESC, rowid DESC LIMIT 1",
                 [print],
                 approval,
             )
@@ -385,6 +548,76 @@ impl Work<'_> {
         .map(drop)
     }
 
+    /// Somebody said no to this agent. `targets` are what it was about.
+    pub fn refuse(&self, agent: &str, targets: &BTreeSet<String>, staff: &str, at: i64) -> Result<()> {
+        for mark in targets.iter().map(|target| self.marker.mark(target)).chain([NO.to_owned()]) {
+            self.run("INSERT INTO refused VALUES (?1, ?2, ?3, ?4)", params![agent, mark, at, staff])?;
+        }
+        Ok(())
+    }
+
+    /// Who said no to this agent about this target since then.
+    pub fn refused_about(&self, agent: &str, target: &str, since: i64) -> Result<Option<String>> {
+        self.tx
+            .query_row(
+                "SELECT staff FROM refused WHERE agent = ?1 AND mark = ?2 AND at > ?3 ORDER BY at DESC, rowid DESC LIMIT 1",
+                params![agent, self.marker.mark(target), since],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    /// How often anybody said no to this agent since then.
+    pub fn refusals(&self, agent: &str, since: i64) -> Result<i64> {
+        self.tx
+            .query_row("SELECT count(*) FROM refused WHERE agent = ?1 AND mark = ?2 AND at > ?3", params![agent, NO, since], |r| r.get(0))
+            .map_err(sql)
+    }
+
+    /// From now on, this agent can ask nothing until staff open it again.
+    pub fn close(&self, agent: &str, at: i64) -> Result<()> {
+        self.run("INSERT OR IGNORE INTO closed VALUES (?1, ?2)", params![agent, at]).map(drop)
+    }
+
+    pub fn closed_since(&self, agent: &str) -> Result<Option<i64>> {
+        self.tx.query_row("SELECT at FROM closed WHERE agent = ?1", [agent], |r| r.get(0)).optional().map_err(sql)
+    }
+
+    /// Forgets every no. Returns false if there was none.
+    pub fn open_again(&self, agent: &str) -> Result<bool> {
+        let closed = self.run("DELETE FROM closed WHERE agent = ?1", [agent])?;
+        let refused = self.run("DELETE FROM refused WHERE agent = ?1", [agent])?;
+        self.run("UPDATE approval SET status = 'expired', request = '{}' WHERE agent = ?1 AND status = 'no'", [agent])?;
+        Ok(closed + refused > 0)
+    }
+
+    /// The agents that are closed, or were told no since then. Next to each: since when it is closed, and the last no.
+    pub fn held_back(&self, since: i64) -> Result<Vec<HeldBack>> {
+        let mut q = self
+            .tx
+            .prepare_cached(
+                "SELECT agent, (SELECT at FROM closed WHERE closed.agent = a.agent), (SELECT max(at) FROM refused WHERE refused.agent = a.agent AND at > ?1)
+                 FROM (SELECT agent FROM closed UNION SELECT agent FROM refused WHERE at > ?1) AS a ORDER BY agent",
+            )
+            .map_err(sql)?;
+        let rows = q.query_map([since], |r| Ok(HeldBack { agent: r.get(0)?, closed_at: r.get(1)?, last_no: r.get(2)? })).map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
+    }
+
+    /// This tool returned a record with these fields, while the settings named those of `named`.
+    pub fn saw_fields(&self, tool: &str, named: &[&str], names: &BTreeSet<&str>, at: i64) -> Result<()> {
+        for name in names.iter().copied().chain([any_field(named).as_str()]) {
+            self.run("INSERT OR IGNORE INTO field VALUES (?1, ?2, ?3)", params![tool, name, at])?;
+        }
+        Ok(())
+    }
+
+    /// Somebody approved the tool at that time, so what it returned before says nothing about it.
+    pub fn forget_fields(&self, tool: &str, before: i64) -> Result<()> {
+        self.run("DELETE FROM field WHERE tool = ?1 AND at < ?2", params![tool, before]).map(drop)
+    }
+
     /// Moves a request on. Returns false if it was no longer in the expected state.
     pub fn move_approval(&self, id: &str, from: &str, to: &str, by: Option<&str>, at: i64) -> Result<bool> {
         self.run(
@@ -395,11 +628,19 @@ impl Work<'_> {
         .map(|n| n == 1)
     }
 
+    /// Keeps what a person was shown next to the request.
+    pub fn set_request(&self, id: &str, request: &Value) -> Result<()> {
+        self.run("UPDATE approval SET request = ?2 WHERE id = ?1", params![id, request.to_string()]).map(drop)
+    }
+
     /// Once a request is closed, only the log's masked copy of its values is kept.
     pub fn forget_old_requests(&self, waiting_since: i64, answered_since: i64) -> Result<()> {
         self.run("UPDATE approval SET status = 'expired' WHERE status = 'waiting' AND at < ?1", [waiting_since])?;
-        self.run("UPDATE approval SET status = 'expired' WHERE status IN ('yes', 'no') AND answered_at < ?1", [answered_since])?;
-        self.run("UPDATE approval SET request = '{}' WHERE status IN ('used', 'expired', 'no')", []).map(drop)
+        self.run("UPDATE approval SET status = 'expired' WHERE status = 'yes' AND answered_at < ?1", [answered_since])?;
+        self.run("UPDATE approval SET status = 'expired' WHERE status = 'no' AND answered_at < ?1", [waiting_since])?;
+        self.run("UPDATE approval SET request = '{}' WHERE status IN ('used', 'expired', 'no')", [])?;
+        self.run("DELETE FROM refused WHERE at < ?1", [waiting_since])?;
+        self.run("DELETE FROM used WHERE at < ?1", [waiting_since]).map(drop)
     }
 
     pub fn write_note(&self, at: i64, writer: &str, reader: Option<&str>, state: &Task, text: &str) -> Result<()> {

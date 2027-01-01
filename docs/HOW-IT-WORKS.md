@@ -36,7 +36,7 @@ flowchart LR
    the 2026 version and the older ones.
 2. **Facts** (`gateway/src/engine.rs`). The gate finds out for itself: is the tool unchanged since
    staff approved it? Is this account on the supplier file, and who put it there? Which card paid for
-   this order? How much went to this account in the last 24 hours? What has this agent read?
+   this order? How much went to this account in the last 24 hours, or goes there on the same day? What has this agent read?
 3. **Rules** (`core/`). The facts go to a small library with [Cedar](https://www.cedarpolicy.com)
    rules. It reads no files, no clock and no network, so the same facts always give the same answer.
    The strictest answer wins.
@@ -60,6 +60,8 @@ first, so `5010 0311-7420 71` and `50100311742071` are the same value.
 - A value that a tool only repeats, because the agent sent it in the same call, gets no better label
   from that. Otherwise a search for a number would turn it into something staff wrote.
 - Notes and handoffs go through the gate's own tools, so a label follows a value from agent to agent.
+- A value that an agent sent to any other tool, such as a chat, comes back with the label it had. What a
+  staff tool makes out of a stranger's value is not from staff either.
 
 For the riskiest facts, a label is not enough. An account is looked up on the supplier file and a card
 in the payment processor's record, each time. A new account for that file must come from a tool that
@@ -72,6 +74,15 @@ The approval screen is on another port than the agents' door, and needs a named 
 shows the real values and where each one came from, never the agent's own explanation. A yes is tied to
 a fingerprint of the exact values, works once and expires after an hour. It can turn *wait* into
 *allow*. It cannot lift a block.
+
+The world can change while a person reads, and between their yes and the action. So the fingerprint that
+the screen sends back also stands for everything else it showed: the reasons, the totals with all other
+open requests, who added the account, what a new one replaces, and whether the name of a file was used
+again. When the agent uses the yes, the gate looks at all of that once more. If something got worse, the
+yes ends, and the person is asked again and told why they see it twice.
+
+An agent can also wait until a stranger's email is old news. The screen therefore always shows the first
+writer of a value and the least trusted one, with the date, however many others wrote it since.
 
 `keptgate waiting` shows the same in a terminal. It signs in at the same door as a browser and has no
 rights of its own. A terminal obeys codes that are hidden in text, so those are shown by name, and every
@@ -113,6 +124,9 @@ never written down, because they can hold data that the gate has not seen yet.
   the spec, written in plain Rust, must agree with the rules on thousands of random cases.
 - **Attack scripts.** Each one plays against the real gate and a pretend company whose tools write
   down what they really did. Each must also do harm *without* Kept, or it proves nothing.
+- **A judge of its own.** `gateway/tests/judge/` reads what the pretend company wrote down, and never what Kept
+  said. It was written from the spec by a Claude that had not seen the code. It must find the harm in every
+  attack without Kept, and none with Kept. The exceptions stand in `gateway/tests/judge.rs`, each with its reason.
 - **Attacks by others.** [`bench/agentdojo/`](../bench/agentdojo/README.md) plays 949 public attacks and 97
   normal tasks. GitHub compares every result with the saved one.
 - **Real connections.** Tests use the doors as agents and browsers do: wrong keys, web pages from

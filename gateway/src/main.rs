@@ -261,12 +261,36 @@ async fn check(file: &Path) -> Done {
         for missing in described.difference(&real) {
             say(format!("{name}: the tool has no argument \"{missing}\""));
         }
-        // A server's own hints can only ever make staff more careful.
-        let hint = |key: &str| now.pointer(&format!("/annotations/{key}")) == Some(&json!(true));
-        if tool.action == keptgate_core::Action::Read && (hint("destructiveHint") || hint("openWorldHint")) {
-            say(format!("{name}: it is described as read, but its server says it can change or send things"));
+        for (action, why) in keptgate::doubt::other_types(&name, tool, Some(&now)) {
+            let (is, could) = (tool.action.as_str(), action.as_str());
+            say(format!("{name}: it is described as {is}, but {why}. Is it {could}?"));
         }
+        keptgate::doubt::keeps_things(&name, tool, Some(&now)).into_iter().for_each(&mut say);
     }
+    for (name, _) in engine.config.tools.iter().filter(|(_, t)| t.action == keptgate_core::Action::PayeeChange && t.supplier.is_none()) {
+        println!("  {}: without `supplier`, the approval screen cannot say whose account a new one replaces", visible(name));
+    }
+    // Only a plain search gives back what staff wrote, whatever it is asked.
+    let takes_something = |t: &keptgate::config::Tool| t.label == keptgate_core::Label::Staff && !t.looks_things_up && t.described().next().is_some();
+    for (name, _) in engine.config.tools.iter().filter(|(_, t)| takes_something(t)) {
+        println!("  {}: what it returns counts as from staff only if everything it is given does", visible(name));
+        println!("       If it only looks things up, set `looks_things_up = true`");
+    }
+    // Otherwise an address that an agent searches for before it reads the record looks like one that it wrote there.
+    let finds_contacts = |t: &keptgate::config::Tool| !t.contact.is_empty() && !t.looks_things_up && t.described().next().is_some();
+    for (name, _) in engine.config.tools.iter().filter(|(_, t)| finds_contacts(t)) {
+        println!("  {}: an address that an agent gives it does not count as the customer's afterwards", visible(name));
+        println!("       If it only looks things up, set `looks_things_up = true`");
+    }
+    // Nobody can notice a wrong unit but a person, so they see what the gate makes of a number.
+    let moves_money = |t: &keptgate::config::Tool| matches!(t.action, keptgate_core::Action::Pay | keptgate_core::Action::Refund);
+    let me = keptgate::terminal::Me::here(&engine.config);
+    for (name, tool) in engine.config.tools.iter().filter(|(_, t)| moves_money(t)) {
+        let Some(units) = keptgate::values::amount(&json!(250_000), engine.config.company.decimals, tool.amount_in_smallest_unit) else { continue };
+        let (amount, name) = (visible(tool.amount.as_deref().unwrap_or_default()), visible(name));
+        println!("  {name}: 250000 in \"{amount}\" means {}. Is that right?", keptgate::terminal::money(units, &me));
+    }
+    engine.missing_columns()?.into_iter().for_each(&mut say);
     let used: BTreeSet<&String> = engine.lookups().collect();
     for name in live.keys().filter(|name| !engine.config.tools.contains_key(*name) && !used.contains(name)) {
         println!("  {}: not described, so no agent can use it", visible(name));
@@ -427,12 +451,15 @@ async fn serve(file: &Path, with_parent: bool) -> Done {
         println!("  {problem}");
     }
     // A log that is too long or damaged must not keep the gate closed. The screens show the problem.
-    match report::promises(&engine) {
-        Ok(report) => report.promises.iter().for_each(|p| {
-            println!("  {:?} {}: {}", p.promise, p.title, if p.why.is_empty() { "Holding".into() } else { visible(&p.why.join(" ")) });
-        }),
-        Err(why) => println!("  The state of the promises is not known: {}", visible(&why)),
-    }
+    let state = match report::promises(&engine) {
+        Ok(report) => {
+            let why = |p: &report::PromiseReport| if p.why.is_empty() { "Holding".into() } else { visible(&p.why.join(" ")) };
+            report.promises.iter().map(|p| format!("  {:?} {}: {}\n", p.promise, p.title, why(p))).collect()
+        }
+        Err(why) => format!("  The state of the promises is not known: {}\n", visible(&why)),
+    };
+    // This can be long. A program that started the gate and does not read it would hold up everything behind it.
+    std::thread::spawn(move || std::io::stdout().write_all(state.as_bytes()));
     let live = Live::new(engine);
     let done = run_doors(live.clone(), Console::new(live, hosts, https, None), for_agents, for_staff, with_parent).await;
     drop(lock);
@@ -475,6 +502,10 @@ impl Person for Terminal {
         std::io::stdout().flush().ok()?;
         let mut answer = String::new();
         (std::io::stdin().lock().read_line(&mut answer).ok()? > 0).then_some(answer)
+    }
+
+    fn secret(&mut self, question: &str) -> Option<String> {
+        rpassword::prompt_password(question).ok()
     }
 
     fn columns(&self) -> Option<usize> {

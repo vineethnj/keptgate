@@ -12,6 +12,8 @@ destinations = ["example.com", "*.example.com"]   # your own email and web addre
 from = { file = "suppliers.csv" }
 account = "account"
 added_by = "added_by"
+staff = ["Your Name"]           # the people who may add a supplier, as they stand in that column
+name = "name"
 
 # The tool servers. Only the gate holds their keys.
 [servers.bank]
@@ -26,6 +28,7 @@ label = "system"
 account = "to_account"
 amount = "amount"
 other = ["reference"]
+checked = ["reference"]         # you looked: it cannot change who gets the money, how much or when
 
 # Which agent may use which tool. Then run `keptgate key payments_agent`.
 [agents]
@@ -34,7 +37,7 @@ payments_agent = ["bank.pay", "kept.inbox", "kept.recall"]
 # Kept shows "Not covered" until a named person has confirmed these.
 [coverage]
 confirmed_by = ""
-confirmed_on = ""
+confirmed_on = ""               # such as 2027-02-01; look at the list again after you approve a changed tool
 no_shell_or_browser = false
 no_other_way_to_pay = false
 supplier_file_is_protected = false

@@ -217,7 +217,10 @@ class Person:
         if not self.cookie:
             self.ask("/api/login", {"name": STAFF, "password": self.password})
         for request in self.ask("/api/waiting")["waiting"]:
-            self.ask(f"/api/waiting/{request['id']}", {"yes": yes, "print": request["print"]})
+            answer = {"yes": yes, "print": request["print"]}
+            if yes and request["request"]["password"]:
+                answer["password"] = self.password  # for a payment that repeats, and a new account
+            self.ask(f"/api/waiting/{request['id']}", answer)
 
 
 class Gate:

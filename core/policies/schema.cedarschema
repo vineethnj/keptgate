@@ -19,10 +19,13 @@ namespace Kept {
     amount?: Long,
     limit?: Long,
     sent_last_24h?: Long,
+    repeats: Bool,
+    date_unreadable: Bool,
 
-    // P1
+    // P1. added_by is a name on the list of staff; added_by_other is anything else that the file says
     on_supplier_file?: Bool,
     added_by?: String,
+    added_by_other?: String,
     account_trust?: Long,
 
     // P2
@@ -41,6 +44,8 @@ namespace Kept {
     task_read_private?: Bool,
     task_read_other_customers?: Bool,
     unseen_content: Bool,
+    link_outside: Bool,
+    contact_in_doubt: Bool,
   };
 
   action read, pay, refund, payee_change, send_out, delete, handoff, memory_write, unapproved

@@ -338,6 +338,11 @@ impl Person for Typist {
         Some(if answer == "YES" { question.split('"').nth(1).unwrap().to_owned() } else { answer.to_owned() })
     }
 
+    fn secret(&mut self, question: &str) -> Option<String> {
+        self.screen += &format!("{question}\n");
+        self.answers.pop_front().map(str::to_owned)
+    }
+
     fn columns(&self) -> Option<usize> {
         self.columns
     }
@@ -389,6 +394,57 @@ async fn a_person_can_answer_in_a_terminal() {
     assert!(pay().await.0 && gate.payments() == 1);
     door.sign_out().await;
     assert!(door.me().await.unwrap().name.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_staff_let_an_agent_ask_again() {
+    let gate = Gate::with(company::SETTINGS).await;
+    let mut door = StaffDoor::new(&format!("http://{}", gate.staff)).unwrap();
+    door.sign_in("Asha Rao", "right").await.unwrap();
+    let me = door.me().await.unwrap();
+    let ask = async |file: &str| gate.call("records_agent", "files_delete", json!({ "files": [file] })).await.1;
+    let mut typist = Typist::default();
+    for file in ["1", "2", "3"] {
+        assert!(ask(file).await.starts_with("Waiting for a person"));
+        typist.answers = ["no"].into();
+        answer_all(&door, &me, false, &mut typist).await.unwrap();
+        // It says for how long, as long as it is not closed for everything.
+        let words = "Records agent cannot ask again about what it was told no, for 60 more minutes.";
+        assert_eq!(typist.screen.contains(words), file != "3", "{}", typist.screen);
+        typist.screen.clear();
+    }
+    assert!(ask("4").await.starts_with("Blocked by Kept. Staff said no to this agent 3 times"));
+    // Enter leaves it closed, and only the one word opens it.
+    typist.answers = ["yes", ""].into();
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    assert!(
+        typist.screen.contains("Records agent was told no too often within an hour, so it can ask nothing until you let it."),
+        "{}",
+        typist.screen
+    );
+    assert!(typist.screen.contains("That is not one of the answers.") && typist.screen.contains("Nothing else is waiting."), "{}", typist.screen);
+    assert!(ask("5").await.starts_with("Blocked by Kept."));
+    assert_eq!(gate.staff("/api/ask-again", "", Some(json!({ "agent": "records_agent" }))).await.status(), 401);
+    assert!(ask("5").await.starts_with("Blocked by Kept."));
+    typist.answers = ["open"].into();
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    assert!(typist.screen.contains("It can ask again."), "{}", typist.screen);
+    assert!(ask("4").await.starts_with("Waiting for a person"));
+    typist.answers = ["no"].into();
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    for file in ["5", "6"] {
+        assert!(ask(file).await.starts_with("Waiting for a person"));
+        typist.answers = ["no"].into();
+        answer_all(&door, &me, false, &mut typist).await.unwrap();
+    }
+    // Somebody else is faster. That is no reason to stop.
+    let engine = gate.engine.clone();
+    typist.meanwhile = Some(Box::new(move || engine.let_ask_again("records_agent", "Dev Menon").unwrap()));
+    typist.answers = ["open"].into();
+    answer_all(&door, &me, false, &mut typist).await.unwrap();
+    assert!(typist.screen.ends_with("This agent can ask already.\nNothing is waiting.\n"), "{}", typist.screen);
+    let cookie = gate.sign_in().await;
+    assert_eq!(gate.staff("/api/ask-again", &cookie, Some(json!({ "agent": "records_agent" }))).await.status(), 400, "it can ask already");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -474,9 +530,14 @@ fn a_gate_that_another_program_started_ends_with_it() {
     assert!(said.any(|line| line.unwrap().contains("Staff sign in at")), "the gate did not start");
     std::thread::sleep(Duration::from_millis(300));
     assert!(gate.try_wait().unwrap().is_none(), "it runs while the other program does");
-    // Somebody who sends half a request must not keep it alive either.
+    // Somebody who sends half a request must not keep it alive either. "100" says that the gate now waits for the rest.
     let mut half = std::net::TcpStream::connect(&agents).unwrap();
-    std::io::Write::write_all(&mut half, b"POST /mcp HTTP/1.1\r\n").unwrap();
+    half.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let head = "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 9\r\nExpect: 100-continue\r\n\r\n";
+    std::io::Write::write_all(&mut half, head.as_bytes()).unwrap();
+    let mut answer = [0; 12];
+    std::io::Read::read_exact(&mut half, &mut answer).unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 100", "{}", String::from_utf8_lossy(&answer));
     drop(gate.stdin.take());
     let ended = (0..300).any(|_| {
         std::thread::sleep(Duration::from_millis(50));
@@ -484,6 +545,48 @@ fn a_gate_that_another_program_started_ends_with_it() {
     });
     let _ = gate.kill();
     assert!(ended, "the gate was left behind");
+}
+
+/// The other program reads that the gate has started, and then nothing more. A full pipe must not stop the gate.
+#[test]
+fn a_gate_works_although_nobody_reads_what_it_prints() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let dir = Folder::new();
+    let agents = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let mut command = program(&dir, &agents);
+    // One reason of "Not covered" names all of these.
+    let many = (0..5_000).map(|i| format!("\"argument_number_{i}\", ")).collect::<String>();
+    let (file, amount) = (dir.0.join("kept.toml"), "amount = \"amount\"\n");
+    let settings = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(settings.matches(amount).count(), 1);
+    std::fs::write(&file, settings.replace(amount, &format!("{amount}other = [{many}]\n"))).unwrap();
+    let mut gate = command.args(["serve", "--with-parent"]).spawn().unwrap();
+    let mut said = BufReader::new(gate.stdout.take().unwrap()).lines();
+    assert!(said.any(|line| line.unwrap().contains("Staff sign in at")), "the gate did not start");
+    let mut agent = std::net::TcpStream::connect(&agents).unwrap();
+    agent.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    agent.write_all(b"GET /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut answer = [0; 4];
+    let answered = agent.read_exact(&mut answer).is_ok() && &answer == b"HTTP";
+    drop(gate.stdin.take());
+    let ended = (0..300).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        gate.try_wait().unwrap().is_some()
+    });
+    let _ = gate.kill();
+    assert!(answered && ended, "answered: {answered}, ended: {ended}");
+    // Whoever does read gets it all, and no pipe holds that much.
+    let mut gate = command.spawn().unwrap();
+    // If the reason never comes, the gate ends after a while, and the test fails instead of waiting for ever.
+    let parent = gate.stdin.take();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        drop(parent);
+    });
+    let long = BufReader::new(gate.stdout.take().unwrap()).lines().map(Result::unwrap).find(|line| line.contains("argument_number_4999"));
+    let _ = gate.kill();
+    gate.wait().unwrap();
+    assert!(long.is_some_and(|line| line.len() > 80_000));
 }
 
 #[test]
@@ -638,6 +741,7 @@ tool_timeout_seconds = 2
 from = { file = "suppliers.csv" }
 account = "account"
 added_by = "added_by"
+staff = ["Asha"]
 [servers]
 bank = SERVER
 [tools."bank.pay"]
@@ -755,6 +859,17 @@ async fn a_web_server_of_either_generation_works() {
     let dir = Folder::new();
     std::fs::write(dir.0.join("x"), "").unwrap();
     let engine = small(&dir, &format!("{{ url = \"http://{old}\", headers_from = {{ x-key = \"KEPT_TEST_KEY\" }} }}")).await;
+    // The server forgets the session once. Reading again does no harm, so the agent notices nothing.
+    assert_eq!(say(&engine, "bank.env", json!({})).await, "Paid over a stream");
+    assert_eq!(say(&engine, "bank.pay", json!({ "account": "501003", "amount": 5 })).await, "Paid over a stream");
+
+    // A server that says so may have paid first. The gate never sends a payment twice, and the next one works again.
+    let old = older_web_server().await;
+    let engine = small(&dir, &format!("{{ url = \"{old}\", headers_from = {{ x-key = \"KEPT_TEST_KEY\" }} }}")).await;
+    let text = say(&engine, "bank.pay", json!({ "account": "501003", "amount": 600 })).await;
+    assert!(text.starts_with("Nobody knows whether this was carried out") && text.contains("Do not try again"), "{text}");
+    // It could have been paid, so it counts.
+    assert!(say(&engine, "bank.pay", json!({ "account": "501003", "amount": 600 })).await.starts_with("Waiting for a person"));
     assert_eq!(say(&engine, "bank.pay", json!({ "account": "501003", "amount": 5 })).await, "Paid over a stream");
 
     // The gate itself is a server of the new generation, so one gate can stand behind another.

@@ -10,7 +10,8 @@ issue about the spec first. Agents and tools may propose changes to it, but a pe
 
 ## Set up
 
-You need [Rust](https://rustup.rs) 1.90 or newer, and Python 3.11 or newer.
+You need [Rust](https://rustup.rs) 1.90 or newer, Python 3.11 or newer, and
+[Node.js](https://nodejs.org) 20 or newer. Node only runs the approval screen in the tests.
 
 ```sh
 cargo test                    # the rules, the gate and every attack
@@ -35,7 +36,7 @@ without this repository. It needs Python 3.11 or newer, because `sdk/python/_bui
 
 ## What a good change looks like
 
-- **A new attack.** Add a script to `attacks/`. It must work without Kept, or it proves nothing.
+- **A new attack.** Add a script to `attacks/`. It must work without Kept, or it proves nothing. The judge in `gateway/tests/judge/` must see the harm too.
   This is the most useful thing you can send. If it gets through, report it privately instead
   (see [SECURITY.md](SECURITY.md)).
 - **A fix.** Add the test that would have caught it.
