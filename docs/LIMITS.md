@@ -20,6 +20,12 @@ shows **Not covered**. The same goes for a gate that the agent's program started
 `Kept.start`: it runs under the same user, who can change its files, so every promise shows
 **Not covered**.
 
+## It protects customer data, not your other secrets
+
+The promise is about customers. If an agent sends your own password, a key or a contract to somebody outside, Kept does
+not know that it is a secret. It asks a person only if a file is sent, or if the same task has read something that can hold customer data. Keep
+passwords and keys where no agent can read them.
+
 ## Known gaps
 
 | Gap | What to do |
@@ -48,7 +54,17 @@ shows **Not covered**. The same goes for a gate that the agent's program started
 | A tool that you marked with `may_have_no_destination` also lets the agent choose the calendar or folder. | Without guests, Kept takes the event as your own, also when the calendar is a stranger's. Do not use that setting for such a tool. |
 | A customer writes their own number or address in a mail or a chat, or reworded data goes to a company mailbox first. A later task reads it there. | Nothing in that text shows that it is customer data. Set `may_hold_customer_data` on every tool that returns what customers or agents wrote. A person is then asked before such a task writes to a stranger or a customer, but Kept cannot say which words are the private ones, so it asks even if you would want it to block. If outsiders write there and you have not said, P4 shows **Not covered**. |
 | An agent still remembers customer data after its task has ended, because `task_hours` is over or your program said that a new task begins. | Kept then takes it for an agent that has read nothing, and asks nobody when it sends reworded data, or a number in two pieces, to a stranger. Begin a new task only with an empty memory. With `task_hours`, P4 shows **Not covered** until staff confirm that. |
-| Data is reworded, translated or encrypted by the agent. | The search cannot find it, so Kept asks a person whenever a task that read customer data sends anything to a stranger. A message to an approved processor passes if it holds at least one value that processor may have and none that it may not, so reworded data can go along with it. So can a phone number in pieces, over several messages or several fields of one. Approve only companies that you would also trust with the rest. |
+| One of your own web pages, or one of a place that you know, passes its visitors on to any address. | Kept looks for a second address inside the first, also if it is coded. It cannot find one that is written in a way of your own, such as a short code, one that looks like a file, such as `/go/pay.do?…`, or one with an ending that is newer than the list, if nothing in front of it says that a place follows. And a page of yours that sends a mail for its visitor counts as your page. Do not let agents open such pages, or let the page check where it leads. |
+| A record holds another customer's record inside, such as an order of a guest that is packed with a customer's order. | Kept takes the words next to it for this customer's, because most orders hold their own customer in the same way. So what the guest wrote, in other words, can go to this customer without a question. Values in the fields of `private` are still recognised. |
+| You put a place on the list of `known_places`, or staff name one in the request. | Customer data in other words, or in pieces over several messages, can reach this place, and nobody is asked. Data that Kept recognises stays blocked. The same goes for every page of a site on the list, because the address of a page can carry data. List only companies that you would trust with what stands in your mailbox. |
+| Staff's own request names an address, for example as a warning, or in a mail that they pasted into it. | Kept does not understand the text. Every address in it counts as named by staff for this task, so reworded customer data can go there without a question. Write warnings into the agent's fixed instructions, and not into the request. |
+| The program that starts a task hands over a text that an outsider wrote, or an agent has that program's key. | Then the outsider or the agent names the receiver. Kept cannot know who typed a text. Hand over only what staff typed, and keep that key away from the agents. |
+| The program that starts a task names only one of two agents that work on it. | Work that is handed over takes the list of tools along. But the request of the other agent does not count for it, so a person is asked. Name all agents of a task in one call. |
+| The list of tools for a task is too long. | Each tool on it can still bring a question on your screen that somebody's trick is behind. The list makes that harder. It does not replace reading the question. |
+| `written_by` is set for a tool that puts words of several people into one record, such as a ticket with notes by your colleagues, or several people write under one address, such as a web form or a shared mailbox. | Kept takes all of it for the words of one person, and lets it go back to that address. It notices addresses such as `form@` and `no-reply@`, and no others. Use the setting only for a mailbox with single mails from people. |
+| Somebody sends a mail under the address of somebody else. | Kept believes the address in the mail. An answer then goes to the person whose address it is, and nobody is asked. It can hold no more than what stands in mails from that address and in this person's own orders. |
+| An agent moves your meetings to other times. | That is no deletion, and nobody is asked if you describe the tool as `read`. Describe it as `delete` if that would hurt you. |
+| Data is reworded, translated or encrypted by the agent. | The search cannot find it, so Kept asks a person whenever a task that read customer data sends anything to a stranger whom staff did not name before. A message to an approved processor passes if it holds at least one value that processor may have and none that it may not, so reworded data can go along with it. So can a phone number in pieces, over several messages or several fields of one. Approve only companies that you would also trust with the rest. |
 | A message to a customer, or to a colleague, that holds customer data and a link to another company, such as a parcel service. | Kept blocks it, because the link can carry the data out. Send the link in a message without customer data, or list the company under `[[processors]]` with the fields it may have. If the task has read customer data, a person is asked. |
 | A link that Kept does not recognise as one. | It reads links much as browsers do, and also names such as `shop.example/orders`, if they end like a name on the internet. A link that goes on in the next line, or one that a program makes out of an ordinary word, is not noticed. Neither is a short text behind a name with an ending that is newer than the list in Kept. |
 | Something that looks like a link but is none, such as `St.Mary.School` or `Kite.Services/2027` without a gap. | Next to customer data, it blocks the message. Write a gap after a full stop. |
@@ -83,6 +99,8 @@ the same file), shared notes, messages between agents and waiting requests.
 - **Shared notes** stay in plain text. **Messages** are deleted once the other agent has read them, and
   a **waiting request** once it is answered and used, or a day later. Until then they hold what the agent
   wrote, which can be customer data.
+- **Addresses that stand in the request of a task** stay in the file until the same agent begins its next task. The rest of
+  the request is not kept.
 - **In the log**, values from the fields you listed as `private` are masked, and so are card numbers,
   also when they are split or encoded. Data that you did not list, or that an agent reworded, can be in it.
 - **Accounts on your supplier file, and amounts, are readable**, because staff need them. Another account

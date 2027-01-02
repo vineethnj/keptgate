@@ -6,6 +6,7 @@ name = "Your company"
 currency = "INR"
 payment_limit = 200000          # in whole units; payments above it wait for a person
 destinations = ["example.com", "*.example.com"]   # your own email and web addresses
+# known_places = ["shop.example", "*.shop.example"]   # others you write to often: fewer questions, see the guide
 
 # Where the gate looks accounts up itself. Only staff may be able to change this file.
 [suppliers]

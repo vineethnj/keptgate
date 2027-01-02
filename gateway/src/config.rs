@@ -1,5 +1,6 @@
 //! The settings file, `kept.toml`. Anything unclear is an error at start, never a guess at run time.
 
+use crate::address::Address;
 use crate::doubt;
 use keptgate_core::{Action, Label, Mode, Promise};
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,10 @@ pub struct Company {
     /// The company's own addresses: a full address, a domain, or `*.domain` for its subdomains.
     #[serde(default)]
     pub destinations: Vec<String>,
+    /// Other places that staff know, such as a shop or the power company, written in the same way. Nobody is asked
+    /// about a message to them only because the task has read customer data. Data that the gate finds stays blocked.
+    #[serde(default)]
+    pub known_places: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -197,6 +202,9 @@ pub struct Tool {
     /// The text can hold customer data that the gate cannot recognise, such as a mailbox that customers or agents
     /// write to. `None` when staff have not said, and P4 then asks them if outsiders write there.
     pub may_hold_customer_data: Option<bool>,
+    /// The field with the address of whoever wrote everything in the record, such as the sender of an email. What one
+    /// person wrote can go back to that person without a question.
+    pub written_by: Option<String>,
     /// The field that says which customer a record is about.
     pub customer: Option<String>,
     /// Fields that hold that customer's own contact details.
@@ -419,6 +427,12 @@ impl Config {
         if !(1..=1440).contains(&c.approval_valid_minutes) {
             return Err("company.approval_valid_minutes must be 1 to 1440".into());
         }
+        for entry in &c.known_places {
+            let address = entry.strip_prefix("*.").unwrap_or(entry);
+            if address.contains('/') || Address::read(address).is_none() {
+                return Err(format!("company.known_places: \"{entry}\" is not a place. Write bob@shop.example, shop.example or *.shop.example"));
+            }
+        }
         if self.gate.task_hours.is_some_and(|h| !(1..=100_000).contains(&h)) || self.gate.tool_timeout_seconds == 0 || self.gate.calls_per_minute == 0
         {
             return Err("gate.task_hours, gate.tool_timeout_seconds and gate.calls_per_minute must be at least 1".into());
@@ -451,6 +465,9 @@ impl Config {
             // The agent's own program reports these results, so it could say anything.
             if self.servers[server].sdk && (tool.label == Label::Staff || !tool.contact.is_empty()) {
                 return Err(at("a tool in the agent's own program cannot have the label staff or a contact"));
+            }
+            if self.servers[server].sdk && tool.written_by.is_some() {
+                return Err(at("the agent's own program reports what this tool returns, so written_by would prove nothing"));
             }
         }
         for (name, server) in &self.servers {
@@ -575,6 +592,9 @@ impl Config {
         }
         if tool.only_staff_can_write && tool.label != Label::Staff {
             return Err("only a tool with the label staff can use only_staff_can_write".into());
+        }
+        if tool.written_by.is_some() && (tool.action != Action::Read || tool.label > Label::Customer || tool.may_hold_customer_data != Some(true)) {
+            return Err("written_by is for a tool of the type read that returns what outsiders wrote, with may_hold_customer_data = true".into());
         }
         if tool.looks_things_up && tool.action != Action::Read {
             return Err("only a tool of the type read can use looks_things_up".into());

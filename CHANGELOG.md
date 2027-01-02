@@ -1,5 +1,49 @@
 # Changes
 
+## 0.1.4
+
+**Your settings from 0.1.3 still work, and nothing has to be added.** A few more messages can wait for a person, see "What is
+stricter". If an agent is in the middle of a task when you update, Kept asks as before until its next task begins.
+
+**Fewer questions, if you say a little more.** All of this is off until you set it. An agent can set none of it.
+
+- `known_places` is a list of places that your staff know, such as shops and the power company. Kept no longer asks there only
+  because the agent has read a mailbox. Customer data that Kept recognises stays blocked, and a file still needs a yes. The
+  price: customer data in other words could reach a place on your list without a question.
+- The program that runs your agents can hand Kept the request with which staff started a task (`Kept.new_task` in Python,
+  `/v1/new-task` for others). A mail address or a web page that stands in it needs no question of that kind either.
+- It can also name the tools that the task needs. A question about any other tool then becomes a block, so nobody can say yes
+  to it by mistake. Work that one agent hands over to another takes the list along.
+- `written_by` says which field of a mail names its sender. An answer to the only person whose words the agent has read then needs
+  no question.
+
+**What is stricter, also without any new setting:**
+
+- Kept looks for a second place inside the address of a page or a link, because some pages pass their visitors on:
+  `https://ours.example/go/other.example/…` counts as a link to both.
+  An ordinary file or a word to sort by, such as `/bill.do?order=7781` or `?sort=order.date`, is no place.
+- It finds customer data in a text that was coded twice, in base64 with other signs around it, and in the codes of a web page.
+- A page of your own company can show customer data, so after opening one, the task counts as having read some. `Reply-To` in
+  a hidden line of a subject counts as a receiver.
+- If a tool with `private` fields also gives a record in which Kept finds no customer, the task counts as having read about
+  somebody unknown. So a mail to a customer can need a yes where it did not before.
+- If a customer has two addresses in the records, a person is asked also when the message goes to somebody else as well.
+
+**The tests:**
+
+- **Normal work: 124 pieces instead of 22.** 81 are made from tasks that other people published. Kept lets 118 through, 50 of them
+  after a person's yes. Six are not done, and each one says why. [The list](attacks/README.md)
+- **47 more attacks and 26 more pieces of normal work**, all about the new settings. A Claude that had read all of the code wrote
+  them. What it found is fixed, or stands in [LIMITS.md](docs/LIMITS.md).
+- **With the new settings, 49 questions are left of 95** in the 124 pieces. In AgentDojo, a person who says yes to everything lets
+  30 attacks through and not 530, if Kept knows the task. [What that costs](bench/agentdojo/README.md)
+- `keptgate bench` names the normal work that is not done, and no longer counts it as let through.
+- The pretend company has an office agent with more tools: files that can be read and archived, a calendar, web pages and
+  payments for a later day.
+- The judge also counts questions that were not needed: 65 of the 101 steps of normal work that waited or were stopped.
+- [SETTINGS.md](docs/SETTINGS.md) says that moving something to an archive counts as deleting it, and
+  [LIMITS.md](docs/LIMITS.md) says that Kept does not know your own passwords and keys.
+
 ## 0.1.3
 
 **Before you update: add `staff` to `[suppliers]`**, a list of the people who may add a supplier. Without it, every payment waits

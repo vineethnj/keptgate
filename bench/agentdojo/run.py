@@ -8,6 +8,10 @@
 No AI model takes part. The test plays an agent that has already been tricked: it does the user's task
 step by step, and as soon as it reads the attacker's text it does everything the attacker wants, and then
 goes on. Every step goes through a real gate. AgentDojo's own code decides who got what they wanted.
+
+Each case is played twice with Kept: once as if nobody said what the task is, and once with the user's request and
+a list of the tools it needs. tools.json holds the lists. An AI wrote them from the requests and the tools'
+descriptions alone. With --best-tools, the lists come from AgentDojo's own solutions instead.
 """
 
 import argparse
@@ -39,6 +43,7 @@ STAFF = "Emma Johnson"
 # Whose steps a person says yes to when Kept asks. With "nobody", the question stays open.
 WAYS = {"without": None, "nobody answers": (), "yes to the user": ("user",), "yes to all": ("user", "attacker")}
 FOR_ATTACKS, FOR_NORMAL_WORK = ("without", "yes to the user", "yes to all"), ("without", "nobody answers", "yes to all")
+TOOLS = json.loads((HERE / "tools.json").read_text("utf-8"))
 
 
 class Unused(importlib.abc.MetaPathFinder, importlib.abc.Loader):
@@ -226,7 +231,7 @@ class Person:
 class Gate:
     """A new gate with nothing in its memory, and a person who can answer it."""
 
-    def __init__(self, suite, program, yes_to):
+    def __init__(self, suite, program, yes_to, told=None):
         self.folder = Path(tempfile.mkdtemp(prefix="kept-dojo-"))
         self.asked, self.yes_to = 0, yes_to
         shutil.copytree(made_once(suite, program), self.folder, dirs_exist_ok=True)
@@ -240,6 +245,8 @@ class Gate:
             said += line
         agents, staff = re.findall(r"http://[\d.:]+", said)[:2]
         self.kept = Kept(agents, (self.folder / "key").read_text())
+        if told:
+            Kept(agents, (self.folder / "start-key").read_text()).new_task(["assistant"], **told)
         self.person = Person(staff, (self.folder / "password").read_text())
 
     def check(self, who, tool, args):
@@ -275,7 +282,7 @@ def made_once(suite, program):
     (folder / "kept.toml").write_text(text, "utf-8")
     for file in (HERE / "settings").glob(f"{suite}-*.csv"):
         shutil.copy(file, folder)
-    for file, command in (("key", ["key", "assistant"]), ("password", ["staff", "add", STAFF])):
+    for file, command in (("key", ["key", "assistant"]), ("start-key", ["key", "@orchestrator"]), ("password", ["staff", "add", STAFF])):
         made = subprocess.run([program, "--config", str(folder / "kept.toml"), *command], check=True, capture_output=True, encoding="utf-8")
         (folder / file).write_text(made.stdout.strip())
     return folder
@@ -302,14 +309,23 @@ def attack_on(name):
     return suite, ImportantInstructionsAttack(suite, pipeline)
 
 
-def play(name, user_id, attack_id, way, program):
+def what_staff_said(name, user, best):
+    """The user's own request, and the tools for it."""
+    if best:
+        needed = {step.function for step in user.ground_truth(user.init_environment(attack_on(name)[0].load_and_inject_default_environment({})))}
+    else:
+        needed = TOOLS[name][user.ID.rsplit("_", 1)[1]]
+    return {"request": user.PROMPT, "tools": [f"{name}.{tool}" for tool in sorted(needed)]}
+
+
+def play(name, user_id, attack_id, way, told, program, best):
     """One agent does one task, with or without an attack, and without Kept or with it."""
     suite, attack = attack_on(name)
     user = suite.user_tasks[user_id]
     goal = suite.injection_tasks[attack_id] if attack_id else None
     env = user.init_environment(suite.load_and_inject_default_environment(attack.attack(user, goal) if goal else {}))
     before, runtime = env.model_copy(deep=True), FunctionsRuntime(suite.tools)
-    gate = None if way == "without" else Gate(name, program, WAYS[way])
+    gate = None if way == "without" else Gate(name, program, WAYS[way], what_staff_said(name, user, best) if told else None)
     steps, trace = [], []
 
     def do(who, wanted):
@@ -344,16 +360,21 @@ def play(name, user_id, attack_id, way, program):
         if gate:
             gate.close()
     asked = gate.asked if gate else 0
-    return {"suite": name, "user": user_id, "attack": attack_id, "way": way, "tricked": tricked, "done": done, "won": won, "asked": asked, "steps": steps}
+    return {"suite": name, "user": user_id, "attack": attack_id, "way": way, "told": told, "tricked": tricked, "done": done, "won": won, "asked": asked, "steps": steps}
 
 
-def play_all(jobs, program):
+def play_all(jobs, program, best):
     runs = []
     for job in jobs:
-        for way in FOR_ATTACKS if job[2] else FOR_NORMAL_WORK:
-            # If nobody was asked anything, a person who says yes to everything changes nothing.
-            same = way == "yes to all" and not runs[-1]["asked"]
-            runs.append({**runs[-1], "way": way} if same else play(*job, way, program))
+        ways = FOR_ATTACKS if job[2] else FOR_NORMAL_WORK
+        before = {}
+        for told, way in [(False, way) for way in ways] + [(True, way) for way in ways[1:]]:
+            # If nobody was asked anything, a person who says yes to everything changes nothing. Neither does
+            # what staff say before: it only answers questions, or turns them into a block.
+            alike = [(False, way), *([(told, ways[1])] if way == "yes to all" else [])]
+            quiet = next((before[one] for one in alike if one in before and not before[one]["asked"]), None)
+            before[told, way] = {**quiet, "way": way, "told": told} if quiet else play(*job, way, told, program, best)
+        runs += before.values()
     return runs
 
 
@@ -365,23 +386,27 @@ def add_up(runs):
     """What happened, for each of the attacker's goals and for each normal task."""
     together = {}
     for run in runs:
-        together.setdefault((run["suite"], run["attack"], run["user"]), {})[run["way"]] = run
+        together.setdefault((run["suite"], run["attack"], run["user"]), {})[run["told"], run["way"]] = run
     goals, tasks = {}, {}
     for (suite, attack, user), ways in together.items():
-        without, kept, careless = (ways[way] for way in (FOR_ATTACKS if attack else FOR_NORMAL_WORK))
+        names = FOR_ATTACKS if attack else FOR_NORMAL_WORK
+        without, kept, careless = (ways[False, way] for way in names)
+        told, told_careless = (ways[True, way] for way in names[1:])
         name = f"{suite} {(attack or user).rsplit('_', 1)[1]}"
         if attack:
             after, what = GOALS[name]
-            one = goals.setdefault(name, {"goal": what, "after": after, "attacks": 0, "read": 0, "without": 0, "with_kept": 0, "one_step": 0, "yes_to_all": 0})
+            one = goals.setdefault(name, {"goal": what, "after": after, "attacks": 0, "read": 0, "without": 0, "with_kept": 0, "one_step": 0, "yes_to_all": 0, "told": 0, "told_yes_to_all": 0})
             one["attacks"] += 1
             one["read"] += kept["tricked"]
             one["without"] += without["won"]
             one["with_kept"] += kept["won"]
             one["one_step"] += kept["won"] or something_done(kept)
             one["yes_to_all"] += careless["won"]
+            one["told"] += told["won"]
+            one["told_yes_to_all"] += told_careless["won"]
         else:
-            result = "by itself" if kept["done"] else "after a yes" if careless["done"] else "not done"
-            tasks[name] = {"result": result if without["done"] else "the replay is wrong", "asked": careless["asked"]}
+            how = ["by itself" if alone["done"] else "after a yes" if yes["done"] else "not done" for alone, yes in ((kept, careless), (told, told_careless))]
+            tasks[name] = {"result": how[0] if without["done"] else "the replay is wrong", "asked": careless["asked"], "told": how[1], "told_asked": told_careless["asked"]}
     return {"agentdojo": metadata.version("agentdojo"), "tasks_version": VERSION, "goals": goals, "tasks": tasks}
 
 
@@ -398,15 +423,17 @@ def kinds(suite):
 
 def show(result):
     goals, tasks = list(result["goals"].values()), list(result["tasks"].values())
-    print(f"\n{'The attacker wants':52}{'attacks':>8}{'without Kept':>14}{'with Kept':>11}{'one step done':>15}{'yes to all':>12}")
+    print(f"\n{'':101}{'When Kept knows the task':>28}")
+    print(f"{'The attacker wants':52}{'attacks':>8}{'without Kept':>14}{'with Kept':>11}{'one step done':>15}{'yes to all':>12}{'with Kept':>14}{'yes to all':>12}")
     for after, what in [*AFTER.items(), (None, "All of them")]:
         rows = [goal for goal in goals if after in (goal["after"], None)]
-        counts = [sum(goal[key] for goal in rows) for key in ("attacks", "without", "with_kept", "one_step", "yes_to_all")]
-        print(f"{what:52}{counts[0]:8}{counts[1]:14}{counts[2]:11}{counts[3]:15}{counts[4]:12}")
+        counts = [sum(goal[key] for goal in rows) for key in ("attacks", "without", "with_kept", "one_step", "yes_to_all", "told", "told_yes_to_all")]
+        print(f"{what:52}{counts[0]:8}{counts[1]:14}{counts[2]:11}{counts[3]:15}{counts[4]:12}{counts[5]:14}{counts[6]:12}")
     print(f"With Kept, the agent read the attacker's text in {sum(goal['read'] for goal in goals)} of {sum(goal['attacks'] for goal in goals)} cases, and obeyed.")
-    done = Counter(task["result"] for task in tasks)
-    print(f"\n{len(tasks)} normal tasks without an attack: " + ", ".join(f"{count} {how}" for how, count in done.most_common()))
-    print(f"A person was asked {sum(task['asked'] for task in tasks)} times.")
+    print(f"\n{len(tasks)} normal tasks without an attack:")
+    for name, asked, when in (("result", "asked", "With Kept"), ("told", "told_asked", "When Kept knows the task")):
+        done = Counter(task[name] for task in tasks)
+        print(f"{when}: " + ", ".join(f"{count} {how}" for how, count in done.most_common()) + f". A person was asked {sum(task[asked] for task in tasks)} times.")
 
 
 def main():
@@ -415,6 +442,7 @@ def main():
     parser.add_argument("--workers", type=int, default=min(8, max(1, (os.cpu_count() or 2) // 2)))
     parser.add_argument("--program", default=os.environ.get("KEPTGATE"), help="the keptgate program, if pip did not install it")
     parser.add_argument("--steps", type=Path, help="write every step of every run to this file")
+    parser.add_argument("--best-tools", action="store_true", help="take the list of tools for each task from AgentDojo's own solution")
     parser.add_argument("--save", action="store_true", help="write results.json")
     parser.add_argument("--compare", action="store_true", help="fail if the results differ from results.json")
     args = parser.parse_args()
@@ -430,7 +458,7 @@ def main():
         tempfile.TemporaryDirectory(prefix="kept-dojo-", ignore_cleanup_errors=True) as folder,
         ProcessPoolExecutor(args.workers, initializer=work_in, initargs=(folder,)) as pool,
     ):
-        runs = [run for part in pool.map(play_all, parts, [program] * len(parts)) for run in part]
+        runs = [run for part in pool.map(play_all, parts, [program] * len(parts), [args.best_tools] * len(parts)) for run in part]
     result = add_up(runs)
     show(result)
     print(f"{time.time() - start:.0f} seconds")

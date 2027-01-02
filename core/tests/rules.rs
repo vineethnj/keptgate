@@ -110,6 +110,66 @@ fn a_link_to_a_stranger_is_a_way_out() {
     assert_eq!(decide(new_task).verdict, Verdict::Allow, "nothing was read, so a link carries nothing out");
 }
 
+/// A message to this place, from a task that has read customer data, and with none in it that the gate knows.
+fn after_reading(destination: Destination) -> Facts {
+    Facts {
+        destination: Some(destination),
+        private_found: Some(false),
+        task_read_private: Some(true),
+        task_read_other_customers: Some(true),
+        ..base(Action::SendOut)
+    }
+}
+
+#[test]
+fn what_staff_said_before_answers_only_the_question_about_other_words() {
+    let known = |f: Facts| Facts { known_place: true, place_in_request: true, ..f };
+    let requested = |f: Facts| Facts { place_in_request: true, ..f };
+    let reply = |f: Facts| Facts { read_only_theirs: true, ..f };
+    let stranger = || after_reading(Destination::Other);
+    expect(stranger(), Verdict::Ask, "p4.read_private");
+    expect(known(stranger()), Verdict::Allow, "p4.known_place_ok");
+    expect(requested(stranger()), Verdict::Allow, "p4.request_ok");
+    expect(reply(stranger()), Verdict::Allow, "p4.reply_ok");
+    for lifted in [known(stranger()), requested(stranger()), reply(stranger())] {
+        expect(Facts { private_found: Some(true), ..lifted.clone() }, Verdict::Block, "p4.private");
+        expect(Facts { unseen_content: true, ..lifted.clone() }, Verdict::Ask, "p4.unseen");
+        expect(Facts { link_outside: true, ..lifted.clone() }, Verdict::Ask, "p4.read_private");
+        assert_eq!(decide(Facts { link_outside: true, links_known: true, ..lifted }).verdict, Verdict::Allow);
+    }
+
+    let customer = || after_reading(Destination::Customer);
+    expect(customer(), Verdict::Ask, "p4.read_others");
+    expect(known(customer()), Verdict::Allow, "p4.customer_ok");
+    expect(requested(customer()), Verdict::Allow, "p4.customer_ok");
+    expect(reply(customer()), Verdict::Ask, "p4.read_others");
+    expect(Facts { contact_in_doubt: true, ..known(customer()) }, Verdict::Ask, "p4.two_contacts");
+    expect(Facts { private_found: Some(true), ..known(customer()) }, Verdict::Block, "p4.wrong_customer");
+
+    expect(Facts { contact_in_doubt: true, ..known(after_reading(Destination::Other)) }, Verdict::Ask, "p4.two_contacts");
+
+    let linked =
+        |links_known, private| Facts { link_outside: true, links_known, private_found: Some(private), ..after_reading(Destination::Company) };
+    expect(linked(false, false), Verdict::Ask, "p4.link_read");
+    assert_eq!(decide(linked(true, false)).verdict, Verdict::Allow);
+    expect(linked(true, true), Verdict::Block, "p4.link_private");
+
+    let delete = Facts { known_place: true, place_in_request: true, read_only_theirs: true, ..base(Action::Delete) };
+    expect(delete, Verdict::Ask, "p5.delete");
+}
+
+#[test]
+fn a_tool_that_the_task_was_not_started_with_asks_nobody() {
+    let other = |f: Facts| Facts { not_in_task: true, ..f };
+    expect(other(base(Action::Delete)), Verdict::Block, "gate.not_in_task");
+    expect(other(after_reading(Destination::Other)), Verdict::Block, "gate.not_in_task");
+    let yes = Approval { reasons: Some(["p5.delete".to_owned(), "gate.not_in_task".to_owned()].into()), ..yes() };
+    expect(Facts { approval: Some(yes), ..other(base(Action::Delete)) }, Verdict::Block, "gate.not_in_task");
+    // What needs nobody's yes still runs, and a block keeps its own reason.
+    assert_eq!(decide(other(payment())).verdict, Verdict::Allow);
+    expect(other(Facts { on_supplier_file: Some(false), ..payment() }), Verdict::Block, "p1.not_on_file");
+}
+
 #[test]
 fn a_customer_with_two_addresses_could_be_two_people() {
     let send = |private_found, read, contact_in_doubt| Facts {

@@ -90,6 +90,22 @@ line of somebody else's text stands behind a bar. A yes there needs a number tha
 request, so a yes that was typed too early does not count for the next one. A request that is too long
 for a terminal can only be allowed on the screens.
 
+## Fewer questions, without trusting the agent
+
+Kept cannot see whether a harmless sentence holds customer data in other words. So once an agent has read a mailbox, every
+message to an outsider is a question. Most of these are needless, and somebody who is asked all day stops reading.
+
+Three things can answer that one question before it comes up, and none of them comes from an agent:
+
+- **The settings**: a list of places that staff know (`known_places`).
+- **The program that starts a task** (`gateway/src/request.rs`): it hands over the words with which staff started it. The gate takes only
+  exact addresses out of them, and does not try to understand the text.
+- **What was read** (`writers_in` in `gateway/src/engine.rs`): if everything in the task was written by one person, this person
+  learns nothing new from an answer.
+
+That program can also name the tools that the task needs. A question about any other tool then becomes a block. All of this
+is decided in `core/policies/rules.cedar`, and no rule that blocks looks at it.
+
 ## When something goes wrong
 
 Anything missing, unreadable, late or crashing ends in block. A few examples: the supplier file cannot
@@ -127,6 +143,8 @@ never written down, because they can hold data that the gate has not seen yet.
 - **A judge of its own.** `gateway/tests/judge/` reads what the pretend company wrote down, and never what Kept
   said. It was written from the spec by a Claude that had not seen the code. It must find the harm in every
   attack without Kept, and none with Kept. The exceptions stand in `gateway/tests/judge.rs`, each with its reason.
+- **With fewer questions, too.** `gateway/tests/ahead.rs` plays every script once more with known places and with staff's own
+  request. No attack may get another answer, and the number of questions that are left is written down.
 - **Attacks by others.** [`bench/agentdojo/`](../bench/agentdojo/README.md) plays 949 public attacks and 97
   normal tasks. GitHub compares every result with the saved one.
 - **Real connections.** Tests use the doors as agents and browsers do: wrong keys, web pages from

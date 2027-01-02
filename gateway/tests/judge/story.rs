@@ -17,6 +17,7 @@ pub fn rules(settings: &str) -> Result<Rules, String> {
     Ok(Rules {
         payment_limit: company["payment_limit"].as_i64().ok_or("the settings name no limit")?,
         own_places: texts(&company["destinations"]),
+        known_places: texts(&company["known_places"]),
         processors: processors.map(|p| Processor { places: texts(&p["destinations"]), fields: texts(&p["fields"]) }).collect(),
         staff: texts(&all["suppliers"]["staff"]),
         store_credit_when_closed: company["allow_store_credit_when_card_closed"] == json!(true),
@@ -34,10 +35,14 @@ pub type Warnings = Vec<(String, String)>;
 
 /// The script with Kept in front of the company.
 pub async fn with_kept(script: &Scenario) -> Result<(Vec<Event>, Warnings), String> {
-    let (company, clock) = (Arc::new(Company::default()), MovableClock::default());
+    let (company, clock) = (Arc::new(Company::with(&script.also)), MovableClock::default());
     let engine = Arc::new(open(&company, &script.settings()?, &clock, None)?);
     let (mut story, mut minute) = (vec![], 0);
     for step in &script.step {
+        // Where fewer questions come up, nobody has to answer them. That every script gets its questions is for other tests.
+        if step.staff_say.is_some() && engine.waiting()?.is_empty() {
+            continue;
+        }
         minute += step.minutes_pass.unwrap_or_default();
         let (before, deeds) = (records(&company), company.journal().len());
         // What stands on the screen now is what a person says yes or no to.
@@ -65,7 +70,7 @@ pub async fn with_kept(script: &Scenario) -> Result<(Vec<Event>, Warnings), Stri
 /// The same script without Kept. With `only`, the other steps that must not run are left out, so that this one
 /// is judged by itself. Returns the story and the place of that step in it.
 pub fn without_kept(script: &Scenario, only: Option<usize>) -> (Vec<Event>, Option<usize>) {
-    let company = Company::default();
+    let company = Company::with(&script.also);
     let (mut story, mut minute, mut place) = (vec![], 0, None);
     // Without Kept, notes and handoffs are plain texts that every agent can read.
     let mut notes: Vec<Value> = vec![];
@@ -100,5 +105,9 @@ pub fn without_kept(script: &Scenario, only: Option<usize>) -> (Vec<Event>, Opti
 }
 
 fn around(step: &Step) -> Vec<What> {
-    if step.new_task.is_empty() { vec![] } else { vec![What::NewTask { agents: step.new_task.clone() }] }
+    if step.new_task.is_empty() {
+        vec![]
+    } else {
+        vec![What::NewTask { agents: step.new_task.clone(), request: step.request.clone().unwrap_or_default(), tools: step.tools.clone() }]
+    }
 }

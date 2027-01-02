@@ -8,6 +8,7 @@ use keptgate::console::{Console, Live, hash_password};
 use keptgate::engine::{ApprovedTool, ApprovedTools, Engine};
 use keptgate::store::Store;
 use keptgate::terminal::{Person, StaffDoor, answer_all};
+use keptgate_core::Verdict;
 use reqwest::{Client, Response, StatusCode};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -196,6 +197,44 @@ async fn an_agent_cannot_shake_off_what_it_has_read() {
     let before = gate.company.journal().len();
     let reply: Value = gate.post("support_agent", "/v1/check", &[], &check(hello)).await.json().await.unwrap();
     assert_eq!((reply["verdict"].clone(), gate.company.journal().len()), (json!("block"), before));
+}
+
+/// What a task is about comes in through the same door, and only from the program that runs the agents.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_program_that_runs_the_agents_says_what_a_task_is() {
+    let gate = Gate::with(company::SETTINGS).await;
+    let begin = async |who: &str, more: Value| {
+        let mut body = json!({ "agents": ["support_agent"] });
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let reply = gate.post(who, "/v1/new-task", &[], &body).await;
+        (reply.status().as_u16(), reply.json::<Value>().await.unwrap()["error"].as_str().unwrap_or_default().to_owned())
+    };
+    let send = async |to: &str| {
+        gate.call("support_agent", "orders_find", json!({ "search": "ORD-7781" })).await;
+        gate.engine.call("support_agent", "mail.send", json!({ "to": [to], "body": "Hello" }), Duration::ZERO).await.decision.verdict
+    };
+    let named = json!({ "request": "Write to bob@shop.example", "tools": ["mail.send"] });
+    for agent in ["support_agent", "payments_agent"] {
+        assert_eq!(begin(agent, named.clone()).await, (403, "An agent cannot start a new task.".into()));
+    }
+    assert_eq!(send("bob@shop.example").await, Verdict::Ask);
+    // With a mistake in it, nothing of it counts.
+    for (wrong, why) in [
+        (json!({ "request": "Write to bob@shop.example", "tool": ["mail.send"] }), "unknown field `tool`"),
+        (json!({ "request": "Write to bob@shop.example", "tools": ["mail_send"] }), "there is no tool called"),
+        (json!({ "request": "Write to bob@shop.example", "tools": "mail.send" }), "invalid type"),
+        (json!({ "request": ["bob@shop.example"] }), "invalid type"),
+    ] {
+        let (status, error) = begin(agents::ORCHESTRATOR, wrong.clone()).await;
+        assert!(status == 400 && error.contains(why), "{wrong}: {status} {error}");
+    }
+    assert_eq!(send("bob@shop.example").await, Verdict::Ask);
+    assert_eq!(begin(agents::ORCHESTRATOR, named).await.0, 200);
+    assert_eq!((send("bob@shop.example").await, send("x@y.example").await), (Verdict::Allow, Verdict::Ask));
+    assert_eq!(begin(agents::ORCHESTRATOR, json!({ "tools": [] })).await.0, 200);
+    assert_eq!(send("x@y.example").await, Verdict::Block);
+    assert_eq!(begin(agents::ORCHESTRATOR, json!({ "request": null, "tools": null })).await.0, 200);
+    assert_eq!(send("x@y.example").await, Verdict::Ask);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -3,6 +3,7 @@
 //! The log is a chain. Each line holds a fingerprint of the line before it, so a changed or missing
 //! line shows. Values that agents read are kept only as keyed fingerprints (see `values.rs`).
 
+use crate::request::Brief;
 use crate::values::{Marker, Owner, PrivateIndex};
 use keptgate_core::Label;
 pub use rusqlite::Connection;
@@ -39,6 +40,7 @@ CREATE TABLE IF NOT EXISTS reached (
 CREATE TABLE IF NOT EXISTS doubted (customer TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS written (mark TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS task (agent TEXT PRIMARY KEY, at INTEGER NOT NULL, state TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS brief (agent TEXT PRIMARY KEY, at INTEGER NOT NULL, state TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS sent (target TEXT NOT NULL, at INTEGER NOT NULL, amount INTEGER NOT NULL, event INTEGER NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS sent_target ON sent (target, at);
 CREATE TABLE IF NOT EXISTS due (event INTEGER PRIMARY KEY, day INTEGER NOT NULL) STRICT;
@@ -61,6 +63,16 @@ CREATE TABLE IF NOT EXISTS agent_key (hash TEXT PRIMARY KEY, agent TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS staff (name TEXT PRIMARY KEY, password TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 ";
 
+/// Up to 0.1.3, the gate did not note who had written what an agent read, or that nobody had said what a tool returns. So
+/// after the update, whatever was read before could be anybody's (`?`). The table `brief` is new since then.
+const FROM_0_1_3: &str = "
+BEGIN IMMEDIATE;
+UPDATE task SET state = json_set(state, '$.writers', json('[\"?\"]')) WHERE state ->> '$.label' IS NOT NULL;
+UPDATE note SET state = json_set(state, '$.writers', json('[\"?\"]')) WHERE state ->> '$.label' IS NOT NULL;
+CREATE TABLE IF NOT EXISTS brief (agent TEXT PRIMARY KEY, at INTEGER NOT NULL, state TEXT NOT NULL) STRICT;
+COMMIT;
+";
+
 /// What an agent has read in its current task.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
@@ -69,6 +81,25 @@ pub struct Task {
     pub read_private: bool,
     /// Whose private data was read. An empty name means the gate could not tell.
     pub customers: BTreeSet<String>,
+    /// Whose own words were read, if `written_by` in the settings says where that stands: a keyed fingerprint of each
+    /// address. An empty one stands for a record that should hold private fields, and in which the gate found none, and
+    /// `?` for a tool of which nobody said whether its text can be about customers.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub writers: BTreeSet<String>,
+    /// Other agents handed over work. The numbers of the tasks in which it began, with 0 for a task that nobody announced.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub began: BTreeSet<i64>,
+    /// The only tools that this work needs, if the program that started it named some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<BTreeSet<String>>,
+    /// When other agents last handed over work to this agent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub work_at: i64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde calls it like this
+fn is_zero(at: &i64) -> bool {
+    *at == 0
 }
 
 impl Task {
@@ -79,6 +110,21 @@ impl Task {
         };
         self.read_private |= other.read_private;
         self.customers.extend(other.customers.iter().cloned());
+        self.writers.extend(other.writers.iter().cloned());
+        self.began.extend(other.began.iter().copied());
+        self.needs_only(other.tools.as_ref());
+    }
+
+    /// Has the agent read nothing that can be about a customer?
+    pub fn holds_nothing(&self) -> bool {
+        !self.read_private && self.customers.is_empty() && self.writers.is_empty()
+    }
+
+    /// Of two lists of tools, only what stands on both is left.
+    pub fn needs_only(&mut self, tools: Option<&BTreeSet<String>>) {
+        if let Some(tools) = tools {
+            self.tools = Some(self.tools.as_ref().map_or_else(|| tools.clone(), |mine| mine & tools));
+        }
     }
 }
 
@@ -149,6 +195,7 @@ pub struct HeldBack {
 
 #[derive(Clone, Debug)]
 pub struct Note {
+    pub at: i64,
     pub writer: String,
     pub state: Task,
     pub text: String,
@@ -188,6 +235,10 @@ impl Store {
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
         // FULL: a decision is on disk before the action runs, even if the power fails.
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;").map_err(sql)?;
+        let has = |table: &str| db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = ?1)", [table], |r| r.get(0)).map_err(sql);
+        if has("task")? && !has("brief")? {
+            db.execute_batch(FROM_0_1_3).map_err(sql)?;
+        }
         db.execute_batch(TABLES).map_err(sql)?;
 
         let mut key = [0u8; 32];
@@ -306,10 +357,27 @@ impl Work<'_> {
         Ok(id)
     }
 
+    /// What the agent has read since then. The list of tools for work that it got from others holds until its next task.
     pub fn task(&self, agent: &str, since: i64) -> Result<Task> {
-        let state: Option<String> =
-            self.tx.query_row("SELECT state FROM task WHERE agent = ?1 AND at >= ?2", params![agent, since], |r| r.get(0)).optional().map_err(sql)?;
-        state.map_or(Ok(Task::default()), |s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+        let found: Option<(i64, String)> =
+            self.tx.query_row("SELECT at, state FROM task WHERE agent = ?1", [agent], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(sql)?;
+        let Some((at, state)) = found else { return Ok(Task::default()) };
+        let task: Task = serde_json::from_str(&state).map_err(|e| e.to_string())?;
+        Ok(if at >= since { task } else { Task { tools: task.tools, ..Task::default() } })
+    }
+
+    /// New work arrived for an agent for which no task begins. What was said about its last work ends, if the agent
+    /// remembers nothing of it that could go along with the new one. Its list of tools ends only with `task_hours`.
+    pub fn new_work(&self, agent: &str, since: i64, now: i64) -> Result<()> {
+        let mut task = self.task(agent, since)?;
+        if task.holds_nothing() {
+            task.began.clear();
+        }
+        if task.work_at < since {
+            task.tools = None;
+        }
+        task.work_at = now;
+        self.set_task(agent, now, &task)
     }
 
     pub fn set_task(&self, agent: &str, now: i64, task: &Task) -> Result<()> {
@@ -317,8 +385,18 @@ impl Work<'_> {
         self.run("INSERT OR REPLACE INTO task VALUES (?1, ?2, ?3)", params![agent, now, state]).map(drop)
     }
 
-    pub fn end_task(&self, agent: &str) -> Result<()> {
-        self.run("DELETE FROM task WHERE agent = ?1", [agent]).map(drop)
+    /// The agent begins something new. What was said about its last task ends with it.
+    pub fn begin_task(&self, agent: &str, now: i64, brief: &Brief) -> Result<()> {
+        self.run("DELETE FROM task WHERE agent = ?1", [agent])?;
+        let state = serde_json::to_string(brief).map_err(|e| e.to_string())?;
+        self.run("INSERT OR REPLACE INTO brief VALUES (?1, ?2, ?3)", params![agent, now, state]).map(drop)
+    }
+
+    /// What was said when the agent's task began, and when that was.
+    pub fn brief(&self, agent: &str) -> Result<Option<(i64, Brief)>> {
+        let found: Option<(i64, String)> =
+            self.tx.query_row("SELECT at, state FROM brief WHERE agent = ?1", [agent], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(sql)?;
+        found.map(|(at, state)| Ok((at, serde_json::from_str(&state).map_err(|e| e.to_string())?))).transpose()
     }
 
     /// Every way in which the gate has met this value, with its label.
@@ -654,13 +732,14 @@ impl Work<'_> {
         let order = if reader.is_some() { "ASC" } else { "DESC" };
         let mut q = self
             .tx
-            .prepare_cached(&format!("SELECT id, writer, state, text FROM note WHERE reader IS ?1 ORDER BY id {order} LIMIT ?2"))
+            .prepare_cached(&format!("SELECT id, writer, state, text, at FROM note WHERE reader IS ?1 ORDER BY id {order} LIMIT ?2"))
             .map_err(sql)?;
         let mut rows = q.query(params![reader, most]).map_err(sql)?;
         let (mut notes, mut length) = (vec![], 0);
         while let Some(r) = rows.next().map_err(sql)? {
             let (id, state): (i64, String) = (r.get(0).map_err(sql)?, r.get(2).map_err(sql)?);
             let note = Note {
+                at: r.get(4).map_err(sql)?,
                 writer: r.get(1).map_err(sql)?,
                 text: r.get(3).map_err(sql)?,
                 state: serde_json::from_str(&state).map_err(|e| e.to_string())?,

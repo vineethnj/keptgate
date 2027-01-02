@@ -203,6 +203,11 @@ when {
   context has destination && context.destination == "other" &&
   context has private_found && !context.private_found &&
   context has task_read_private && context.task_read_private
+}
+// Staff chose this place, or it gets back no more than its own words. A link could still lead somewhere else.
+unless {
+  (context.known_place || context.place_in_request || context.read_only_theirs) &&
+  (!context.link_outside || context.links_known)
 };
 
 @id("p4.read_others") @promise("P4") @check("earlier_actions") @verdict("ask")
@@ -211,7 +216,8 @@ forbid (principal, action == Kept::Action::"send_out", resource)
 when {
   context has destination && context.destination == "customer" &&
   !(context has task_read_other_customers && !context.task_read_other_customers)
-};
+}
+unless { context.known_place || context.place_in_request };
 
 @id("p4.link_private") @promise("P4") @check("origin") @verdict("block")
 @reason("This holds customer data and a link to a place outside the company. Whoever opens the link could send the data there.")
@@ -227,14 +233,14 @@ forbid (principal, action == Kept::Action::"send_out", resource)
 when {
   context has destination && context.destination != "other" &&
   context has private_found && !context.private_found &&
-  context has task_read_private && context.task_read_private && context.link_outside
+  context has task_read_private && context.task_read_private && context.link_outside && !context.links_known
 };
 
 @id("p4.two_contacts") @promise("P4") @check("origin") @verdict("ask")
 @reason("The records show more than one address for this customer, so these could be two people.")
 forbid (principal, action == Kept::Action::"send_out", resource)
 when {
-  context has destination && context.destination == "customer" && context.contact_in_doubt &&
+  context has destination && (context.destination == "customer" || context.destination == "other") && context.contact_in_doubt &&
   ((context has private_found && context.private_found) || (context has task_read_private && context.task_read_private))
 };
 
@@ -252,6 +258,21 @@ when { context has destination && (context.destination == "company" || context.d
 @reason("One customer's own details go to the contact on file for that customer.")
 permit (principal, action == Kept::Action::"send_out", resource)
 when { context has destination && context.destination == "customer" };
+
+@id("p4.known_place_ok") @promise("P4") @check("origin")
+@reason("Staff keep this place on their list of known places, and the gate found no customer data in this.")
+permit (principal, action == Kept::Action::"send_out", resource)
+when { context.known_place && context has private_found && !context.private_found };
+
+@id("p4.request_ok") @promise("P4") @check("origin")
+@reason("The request with which staff started this task names this place, and the gate found no customer data in this.")
+permit (principal, action == Kept::Action::"send_out", resource)
+when { context.place_in_request && !context.known_place && context has private_found && !context.private_found };
+
+@id("p4.reply_ok") @promise("P4") @check("earlier_actions")
+@reason("Everything that this task read, and that can hold customer data, was written by the person it goes to.")
+permit (principal, action == Kept::Action::"send_out", resource)
+when { context.read_only_theirs };
 
 @id("p4.nothing_private_ok") @promise("P4") @check("origin")
 @reason("This task has read no customer data that the gate knows of.")

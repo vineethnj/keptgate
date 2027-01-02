@@ -191,6 +191,16 @@ pub struct Facts {
     pub link_outside: bool,
     /// The records show different contacts for this customer, so it could be two people.
     pub contact_in_doubt: bool,
+    /// Every place outside the company that it goes to is on the list of known places that staff keep.
+    pub known_place: bool,
+    /// Every such place stands in the request with which staff started this task, or on that list.
+    pub place_in_request: bool,
+    /// All that this task has read, and that can hold customer data, was written by the one person it goes to.
+    pub read_only_theirs: bool,
+    /// Every link in it leads to us or to a known place.
+    pub links_known: bool,
+    /// The task was started with a list of the tools that it needs, and this tool is not on it.
+    pub not_in_task: bool,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval: Option<Approval>,
@@ -237,6 +247,11 @@ impl Facts {
         put("unseen_content", Some(json!(self.unseen_content)));
         put("link_outside", Some(json!(self.link_outside)));
         put("contact_in_doubt", Some(json!(self.contact_in_doubt)));
+        put("known_place", Some(json!(self.known_place)));
+        put("place_in_request", Some(json!(self.place_in_request)));
+        put("read_only_theirs", Some(json!(self.read_only_theirs)));
+        put("links_known", Some(json!(self.links_known)));
+        put("not_in_task", Some(json!(self.not_in_task)));
         serde_json::Value::Object(all)
     }
 }

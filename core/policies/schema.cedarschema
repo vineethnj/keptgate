@@ -46,6 +46,15 @@ namespace Kept {
     unseen_content: Bool,
     link_outside: Bool,
     contact_in_doubt: Bool,
+    // What staff said before: their list of known places, and the request that this task began with
+    known_place: Bool,
+    place_in_request: Bool,
+    read_only_theirs: Bool,
+    links_known: Bool,
+
+    // The task was started with a list of tools, and this one is not on it. Then no person is asked:
+    // what would wait for one is blocked. That happens after these rules, in lib.rs.
+    not_in_task: Bool,
   };
 
   action read, pay, refund, payee_change, send_out, delete, handoff, memory_write, unapproved

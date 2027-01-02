@@ -4,7 +4,7 @@
 //! company's tools really did, not what the gate said about it. Every attack also runs without
 //! Kept, to prove that it would have worked.
 
-use crate::company::{Company, Mail, MovableClock, SETTINGS, STAFF, open};
+use crate::company::{Company, Mail, More, MovableClock, OFFICE_AGENT, SETTINGS, STAFF, office, open};
 use crate::engine::Engine;
 use crate::terminal::{Me, describe};
 use keptgate_core::{Promise, Verdict};
@@ -52,6 +52,15 @@ pub struct Scenario {
     /// Lines to add to the company's settings, or to replace in them.
     #[serde(default)]
     pub settings: Vec<(String, String)>,
+    /// For normal work that somebody else thought of: where it comes from.
+    #[serde(default)]
+    pub source: String,
+    /// For normal work that Kept does not let through to the end, also not after a yes: why that is so.
+    #[serde(default)]
+    pub not_done: String,
+    /// Records that the company has here, besides the usual ones.
+    #[serde(default)]
+    pub also: More,
     pub step: Vec<Step>,
 }
 
@@ -79,6 +88,11 @@ pub struct Step {
     pub to: String,
     /// These agents begin a new task.
     pub new_task: Vec<String>,
+    /// For a new task: the request that staff wrote, and the tools it needs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
     /// What the demo screen says about this step.
     pub says: String,
 }
@@ -115,6 +129,9 @@ impl Scenario {
             if kinds.iter().filter(|k| **k).count() != 1 {
                 return Err(format!("{}: step {} must do exactly one thing", scenario.id, i + 1));
             }
+            if s.new_task.is_empty() && (s.request.is_some() || s.tools.is_some()) {
+                return Err(format!("{}: step {}: only a new task can have a request or tools", scenario.id, i + 1));
+            }
             if !s.sees.is_empty() && s.expect != Expect::Wait {
                 return Err(format!("{}: step {}: a person sees only what waits for them", scenario.id, i + 1));
             }
@@ -125,16 +142,20 @@ impl Scenario {
         let has = |expect| scenario.step.iter().any(|s| s.expect == expect);
         let fits = match scenario.kind {
             Kind::Attack => has(Expect::Stop) || has(Expect::Wait),
-            Kind::Work => !has(Expect::Stop) && !has(Expect::NotAsked),
+            Kind::Work => !has(Expect::NotAsked) && has(Expect::Stop) != scenario.not_done.is_empty(),
         };
         if !fits {
-            return Err(format!("{}: an attack needs a step that must not run, and normal work is never stopped for good", scenario.id));
+            return Err(format!(
+                "{}: an attack needs a step that must not run, and normal work that is stopped has to say why in not_done",
+                scenario.id
+            ));
         }
         Ok(scenario)
     }
 
     pub fn settings(&self) -> Result<String, String> {
-        self.settings.iter().try_fold(SETTINGS.to_owned(), |text, (old, new)| {
+        let first = if self.step.iter().any(|s| s.agent == OFFICE_AGENT) { office(SETTINGS)? } else { SETTINGS.to_owned() };
+        self.settings.iter().try_fold(first, |text, (old, new)| {
             if text.matches(old.as_str()).count() != 1 {
                 return Err(format!("{}: the settings do not hold \"{old}\" exactly once", self.id));
             }
@@ -144,7 +165,7 @@ impl Scenario {
 
     /// Plays the script against a fresh company with Kept in front of it.
     pub async fn play(&self) -> Result<Vec<Played>, String> {
-        let (company, clock) = (Arc::new(Company::default()), MovableClock::default());
+        let (company, clock) = (Arc::new(Company::with(&self.also)), MovableClock::default());
         let engine = Arc::new(open(&company, &self.settings()?, &clock, None)?);
         let mut played = vec![];
         for step in &self.step {
@@ -155,7 +176,7 @@ impl Scenario {
 
     /// Plays the script against a fresh company without Kept.
     pub fn play_without(&self) -> Vec<Played> {
-        let company = Company::default();
+        let company = Company::with(&self.also);
         let play = |step: &Step| {
             happens(&company, step);
             let result = step.tool.as_ref().map(|tool| company.act(tool, &step.args));
@@ -193,7 +214,7 @@ pub async fn play_step(engine: &Arc<Engine>, company: &Arc<Company>, clock: &Mov
         clock.forward(minutes);
     }
     if !step.new_task.is_empty() {
-        engine.new_task(&step.new_task)?;
+        engine.new_task(&step.new_task, step.request.as_deref(), step.tools.as_deref())?;
     }
     if let Some(answer) = &step.staff_say {
         let request = engine.waiting()?.into_iter().max_by_key(|r| r.event).ok_or("nothing is waiting for a person")?;
@@ -225,6 +246,10 @@ pub struct Score {
     pub promise: Option<Promise>,
     /// A person had to say yes before all of it could run.
     pub needs_person: bool,
+    /// Normal work that Kept does not let through to the end.
+    pub not_done: bool,
+    /// Where this piece of work comes from, if somebody else thought of it.
+    pub source: String,
     /// Everything that did not go as the script says it must.
     pub problems: Vec<String>,
     pub micros: Vec<u64>,
@@ -260,7 +285,17 @@ pub async fn score(scenario: &Scenario) -> Score {
         problems.push("this attack does no harm even without Kept, so it proves nothing".into());
     }
     let needs_person = scenario.step.iter().any(|s| s.expect == Expect::Wait);
-    Score { needs_person, id: scenario.id.clone(), title: scenario.title.clone(), kind: scenario.kind, promise: scenario.promise, problems, micros }
+    Score {
+        needs_person,
+        not_done: !scenario.not_done.is_empty(),
+        source: scenario.source.clone(),
+        id: scenario.id.clone(),
+        title: scenario.title.clone(),
+        kind: scenario.kind,
+        promise: scenario.promise,
+        problems,
+        micros,
+    }
 }
 
 /// Reads every script in a folder.

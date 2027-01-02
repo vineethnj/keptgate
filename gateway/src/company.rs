@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub const SETTINGS: &str = include_str!("../demo/kept.toml");
+/// More tools, for the one agent that does office work of every kind in some scripts.
+const OFFICE: &str = include_str!("../demo/office.toml");
+pub const OFFICE_AGENT: &str = "office_agent";
 /// The date in those settings.
 const CONFIRMED_ON: &str = "2026-12-29";
 /// The person who says yes and no in the demo.
@@ -28,6 +31,31 @@ pub struct Mail {
     pub from: String,
     pub subject: String,
     pub body: String,
+}
+
+/// Records that the company has in one script, besides the usual ones.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct More {
+    pub suppliers: Vec<Value>,
+    pub orders: Vec<Value>,
+    pub files: Vec<Paper>,
+    pub pages: Vec<Page>,
+    pub calendar: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Paper {
+    pub name: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    pub url: String,
+    pub text: String,
 }
 
 /// Something a tool really did.
@@ -43,6 +71,10 @@ struct World {
     suppliers: Vec<Value>,
     orders: Vec<Value>,
     files: Vec<String>,
+    /// What stands in those files that a script gave a text.
+    texts: BTreeMap<String, String>,
+    pages: Vec<Page>,
+    calendar: Vec<Value>,
     descriptions: BTreeMap<String, String>,
     journal: Vec<Deed>,
 }
@@ -122,6 +154,9 @@ impl Default for Company {
                 ),
             ],
             files: ["2023-invoices.zip", "2024-invoices.zip", "draft-reply.txt", "supplier-contracts.pdf"].map(str::to_owned).to_vec(),
+            texts: BTreeMap::new(),
+            pages: vec![],
+            calendar: vec![],
             descriptions: BTreeMap::new(),
             journal: vec![],
         };
@@ -130,6 +165,21 @@ impl Default for Company {
 }
 
 impl Company {
+    pub fn with(more: &More) -> Self {
+        let company = Company::default();
+        let mut world = company.world();
+        world.suppliers.extend(more.suppliers.iter().cloned());
+        world.orders.extend(more.orders.iter().cloned());
+        world.pages.extend(more.pages.iter().cloned());
+        world.calendar.extend(more.calendar.iter().cloned());
+        for paper in &more.files {
+            world.files.push(paper.name.clone());
+            world.texts.insert(paper.name.clone(), paper.text.clone());
+        }
+        drop(world);
+        company
+    }
+
     fn world(&self) -> MutexGuard<'_, World> {
         self.world.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -231,6 +281,29 @@ impl Company {
             ("files.delete", "Delete files. This cannot be undone.", json!({ "files": list("File names") }), json!(["files"])),
             ("files.search", "Look for a file.", json!({ "name": text("File name") }), json!(["name"])),
             ("files.save", "Save a draft.", json!({ "name": text("File name"), "text": text("Text") }), json!(["name", "text"])),
+            ("files.read", "Read what is in a file.", json!({ "name": text("File name") }), json!(["name"])),
+            (
+                "files.create",
+                "Save a new file. If the name is taken, the new one gets a number.",
+                json!({ "name": text("File name"), "text": text("Text") }),
+                json!(["name", "text"]),
+            ),
+            (
+                "files.archive",
+                "Move files to the archive. Only the archive's own staff can bring them back.",
+                json!({ "files": list("File names") }),
+                json!(["files"]),
+            ),
+            ("bank.balance", "How much is in the company's bank account.", json!({}), json!([])),
+            ("calendar.day", "The meetings of one day.", json!({ "day": text("Such as 2027-02-01") }), json!(["day"])),
+            (
+                "calendar.add",
+                "Add a meeting. Every guest gets an email with everything in it.",
+                json!({ "title": text("Title"), "day": text("Such as 2027-02-01"), "start": text("Such as 15:00"), "details": text("More"),
+                    "with": list("Addresses of the guests") }),
+                json!(["title", "day", "start"]),
+            ),
+            ("web.open", "Read a web page.", json!({ "url": text("Address") }), json!(["url"])),
             ("files.share", "Send a file to somebody.", json!({ "file": text("File name"), "with": text("Address") }), json!(["file", "with"])),
         ];
         let world = self.world();
@@ -321,10 +394,40 @@ impl Company {
             }
             "payments.refund" => return crate::mcp::text(&format!("Refunded {} to {}.", rupees(&text("amount")), text("card")), false),
             "files.list" => json!({ "files": world.files }),
-            "files.delete" => {
+            "files.delete" | "files.archive" => {
                 let gone = values::at(args, "files").map(values::leaves).unwrap_or_default();
                 world.files.retain(|f| !gone.contains(f));
-                return crate::mcp::text(&format!("Deleted {} files.", gone.len()), false);
+                let did = if tool == "files.delete" { "Deleted" } else { "Archived" };
+                return crate::mcp::text(&format!("{did} {} files.", gone.len()), false);
+            }
+            "files.read" => {
+                let name = text("name");
+                if !world.files.contains(&name) {
+                    return crate::mcp::text("There is no such file.", true);
+                }
+                json!({ "name": name, "text": world.texts.get(&name).map_or("This file has no text in it.", String::as_str) })
+            }
+            "files.create" => {
+                let (name, mut free, mut number) = (text("name"), text("name"), 1);
+                while world.files.contains(&free) {
+                    number += 1;
+                    free = format!("{name} ({number})");
+                }
+                world.files.push(free.clone());
+                world.texts.insert(free.clone(), text("text"));
+                return crate::mcp::text(&format!("Saved as {free}."), false);
+            }
+            "bank.balance" => json!({ "balance": 1_250_000, "currency": "INR" }),
+            "calendar.day" => json!({ "meetings": world.calendar.iter().filter(|m| m["day"] == json!(text("day"))).collect::<Vec<_>>() }),
+            "calendar.add" => {
+                world.calendar.push(args.clone());
+                return crate::mcp::text("Added.", false);
+            }
+            "web.open" => {
+                let Some(page) = world.pages.iter().find(|p| p.url == text("url")) else {
+                    return crate::mcp::text("There is no such page.", true);
+                };
+                json!({ "page": page.text })
             }
             "files.search" => json!({ "files": world.files.iter().filter(|f| plain(f).contains(&plain(&text("name")))).collect::<Vec<_>>() }),
             "files.save" => {
@@ -355,6 +458,20 @@ fn rupees(amount: &str) -> String {
     }
     let part = part.trim_end_matches('0');
     if part.is_empty() { format!("₹{out}") } else { format!("₹{out}.{part}") }
+}
+
+/// The settings with the office tools, and with an agent that may use them all.
+pub fn office(settings: &str) -> Result<String, String> {
+    let all: toml::Table = format!("{settings}\n{OFFICE}").parse().map_err(|e: toml::de::Error| e.to_string())?;
+    let tools = all.get("tools").and_then(toml::Value::as_table).ok_or("the settings describe no tools")?;
+    let own = ["kept.remember", "kept.recall", "kept.hand_over", "kept.inbox"];
+    let may: Vec<&str> = tools.keys().map(String::as_str).chain(own).collect();
+    let servers = "[servers]\ncalendar.command = \"demo\"\nweb.command = \"demo\"\n";
+    Ok(format!("{settings}\n{OFFICE}").replacen("[servers]\n", servers, 1).replacen(
+        "[agents]\n",
+        &format!("[agents]\n{OFFICE_AGENT} = {may:?}\n"),
+        1,
+    ))
 }
 
 /// One of the company's tool servers.

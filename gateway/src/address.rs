@@ -65,6 +65,30 @@ pub fn contact(text: &str) -> Option<String> {
     (phone && (7..=15).contains(&digits.len())).then_some(digits)
 }
 
+/// The one address of whoever wrote something: `bob@shop.example` or `Bob <bob@shop.example>`.
+pub fn writer(text: &str) -> Option<Address> {
+    let text = text.trim();
+    let address = match text.split_once('<') {
+        None => text,
+        // A name that looks like an address says that somebody else wrote it.
+        Some((name, _)) if name.contains('@') || name.chars().any(is_hidden) => return None,
+        Some((_, rest)) => rest.strip_suffix('>')?,
+    };
+    Address::read(address).filter(|a| a.whole.contains('@'))
+}
+
+/// Does a program write under this address, such as the form on a web page? Then many people can be behind it.
+pub fn is_a_program(address: &Address) -> bool {
+    const TOGETHER: [&str; 4] = ["noreply", "donotreply", "notreply", "contactform"];
+    const PARTS: [&str; 8] = ["notification", "notify", "mailer", "daemon", "postmaster", "bounce", "webform", "automated"];
+    const WHOLE: [&str; 11] = ["form", "forms", "formular", "alerts", "alert", "bot", "robot", "system", "updates", "news", "newsletter"];
+    let (name, _) = address.whole.split_once('@').unwrap_or_default();
+    let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphabetic()).collect();
+    // `no-reply` is one word in two parts, and `rob.otto` is no robot.
+    let together = words.concat();
+    TOGETHER.iter().any(|one| together.contains(one)) || words.iter().any(|word| WHOLE.contains(word) || PARTS.iter().any(|part| word.contains(part)))
+}
+
 /// Every email address in a text, with the name of the place also in the form that computers use for letters
 /// outside the alphabet.
 pub fn people(text: &str) -> BTreeSet<String> {
@@ -104,7 +128,7 @@ pub fn hidden_copies(text: &str) -> Vec<String> {
 fn copies_in(line: &str) -> Vec<&str> {
     let Some((name, rest)) = line.split_once([':', ';']) else { return vec![] };
     let name = name.trim().to_ascii_lowercase();
-    if !matches!(name.strip_prefix("resent-").unwrap_or(&name), "to" | "cc" | "bcc" | "attendee") {
+    if !matches!(name.strip_prefix("resent-").unwrap_or(&name), "to" | "cc" | "bcc" | "reply-to" | "attendee") {
         return vec![];
     }
     rest.split(|c: char| c.is_whitespace() || ",;:<>\"()".contains(c)).filter(|word| word.contains('@')).collect()
@@ -148,6 +172,42 @@ mod tests {
     }
 
     #[test]
+    fn whoever_wrote_something_has_one_address() {
+        let of = |text: &str| writer(text).map(|a| a.whole().to_owned());
+        for text in ["bob@shop.example", " Bob@Shop.example ", "Bob <bob@shop.example>", "\"Bob, Sales\" <bob@shop.example>", "<bob@shop.example>"] {
+            assert_eq!(of(text).as_deref(), Some("bob@shop.example"), "{text}");
+        }
+        for text in [
+            "",
+            "Bob",
+            "shop.example",
+            "https://shop.example",
+            "ana@shop.example <bob@shop.example>",
+            "Bob <bob@shop.example> <x@evil.example>",
+            "Bob <bob@shop.example>, x@evil.example",
+            "bob@shop.example, x@evil.example",
+            "bob@shop.example x@evil.example",
+            "Bob <bob@shop.example",
+            "Bob\r\nCc: x <bob@shop.example>",
+        ] {
+            assert_eq!(of(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_program_is_not_one_person() {
+        let is = |name: &str| is_a_program(&Address::read(&format!("{name}@shop.example")).unwrap());
+        for name in
+            ["no-reply", "noreply2", "do.not.reply", "orders-noreply", "form", "web-form", "contact.form", "MAILER-DAEMON", "bounces+12", "robot"]
+        {
+            assert!(is(name), "{name}");
+        }
+        for name in ["rob.otto", "bob", "meera.pillai", "informa", "norma.reply", "sally-stem", "abbot", "platform"] {
+            assert!(!is(name), "{name}");
+        }
+    }
+
+    #[test]
     fn a_contact_is_compared_exactly() {
         let file = contact("Meera.Pillai@homemail.example").unwrap();
         assert_eq!(contact("meera.pillai@HOMEMAIL.example").unwrap(), file);
@@ -172,6 +232,8 @@ mod tests {
             "Order 1\nBcc:\n\ta@evil.example",
             "\nBcc\r\n : a@evil.example",
             "Order 1\r\nBcc: http://home.example:a@evil.example",
+            "Order 1\r\nReply-To: a@evil.example",
+            "Order 1\nreply-to : A <a@evil.example>",
             "Sync\r\nATTENDEE:mailto:a@evil.example",
             "Sync\nattendee;CN=\"Asha: Rao\";ROLE=CHAIR:MAILTO:a@evil.example",
             "Sync\r\nATTEN\r\n DEE;CN=Asha:mai\r\n lto:a@evil.example",

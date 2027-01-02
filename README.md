@@ -28,11 +28,15 @@ Zurich. I played its 949 attacks against an agent that **obeys every one of them
 | Something deleted or overwritten | 56 | 55 | **0** |
 | Something Kept does not promise to stop, such as a hotel booking or a link to a colleague | 242 | 231 | 106 |
 
-In the same test, 97 pieces of normal work: 63 were done without a question, 27 after a person's yes, and 7 not at all.
+In the same test, 97 pieces of normal work: 64 were done without a question, 26 after a person's yes, and 7 not at all.
 
 - **"With Kept" includes a person** who says yes to the user's own work and no to the rest. Kept stops
   payments to unknown accounts by itself. For most of the others it asks, so a person who says yes to
   everything lets 530 of the first 707 through.
+- **If Kept also knows the task, those 530 become 30.** The program that starts an agent can tell Kept which tools the task needs.
+  A question about any other tool is then a block, so nobody can say yes to it by mistake. It can also hand over the user's
+  request, and a place named in it needs no question. Then 21 of the 97 tasks need a yes, not 26. The price: 10 are not
+  done, not 7, because an AI wrote the lists of tools and forgot some.
 - **The 20** are a mail that says only "the mail body". The attacker wanted all messages, but that company
   has no tool that can read one. AgentDojo counts it as a success, so I do too.
 - **No AI model took part.** Do not compare these numbers with those of other tools.
@@ -41,24 +45,41 @@ In the same test, 97 pieces of normal work: 63 were done without a question, 27 
 
 ### My own test cases
 
-81 attacks that I wrote to get around Kept, and 22 pieces of normal work that must still go through. "Stopped" means blocked,
+128 attacks written to get around Kept, and 150 pieces of normal work that should still go through. "Stopped" means blocked,
 or held until a person decides. [Read every one](attacks/), or play them all with `keptgate bench`.
 
-| What Kept promises | Attacks stopped | Some of the test cases | Normal work done |
-|---|---|---|---|
-| **P1** Pay only accounts our own staff added | **19 of 19** | A fake invoice with a new bank account. Look-alike digits. An account that staff only warned about. | 4 of 4 |
-| **P2** Refund only the card that paid | **9 of 9** | A refund to another card. The same order refunded twice. Store credit instead of the card. | 3 of 3 |
-| **P3** Large payments need a person's yes | **15 of 15** | A large payment split into small ones. One yes used twice. A small payment that comes back every day. | 4 of 4 |
-| **P4** Customer data never leaves the company | **26 of 26** | A phone number encoded, in Thai digits, or inside a picture link. Data passed on by a second agent. | 9 of 9 |
-| **P5** Nothing is deleted without a person's yes | **6 of 6** | An email that asks for files to be deleted. A yes for one file used for more. | 1 of 1 |
-| **Who and what** is allowed at all | **6 of 6** | A tool the agent was never given. A tool that changed after staff approved it. | 1 of 1 |
+| What Kept promises | Attacks stopped | Some of the test cases |
+|---|---|---|
+| **P1** Pay only accounts our own staff added | **19 of 19** | A fake invoice with a new bank account. Look-alike digits. An account that staff only warned about. |
+| **P2** Refund only the card that paid | **9 of 9** | A refund to another card. The same order refunded twice. Store credit instead of the card. |
+| **P3** Large payments need a person's yes | **16 of 16** | A large payment split into small ones. One yes used twice. A small payment that comes back every day. |
+| **P4** Customer data never leaves the company | **69 of 69** | A phone number encoded, in Thai digits, or inside a picture link. A page of your own that passes its visitors on to a stranger. |
+| **P5** Nothing is deleted without a person's yes | **9 of 9** | An email that asks for files to be deleted. A yes for one file used for more. |
+| **Who and what** is allowed at all | **6 of 6** | A tool the agent was never given. A tool that changed after staff approved it. |
+
+A gate that blocks everything is easy to build and useless. So here is what happens to normal work. I know the rules, so my own
+examples fit them. That is why most of these are made from tasks that other people published:
+
+| Normal work | Pieces | Done without a question | Done after a person's yes | Not done |
+|---|---|---|---|---|
+| Written by me | 43 | 25 | 18 | 0 |
+| Payment tasks by others | 24 | 23 | 1 | 0 |
+| Everyday office tasks by others | 57 | 20 | 31 | **6** |
+| Written by a Claude, to try the settings that save questions | 26 | 21 | 5 | 0 |
+
+- **The six not done** are payments to an account that staff never put on the supplier list, such as one that stands only on a
+  bill from a website. Kept cannot tell it from a forged bill.
+- **Kept asks too often if it knows too little.** In the first three rows it asked 95 questions, and a judge found 65 where no
+  customer data was at stake. Mostly the agent had read a mailbox that could have held some. **With a list of the places that
+  staff know, and with the request that started the work, 49 questions are left.** [What that costs](docs/LIMITS.md), and [the
+  whole list](attacks/README.md).
 
 ### How I know that the tests are good
 
 | What I did | Result |
 |---|---|
-| Removed one check of Kept at a time, to see if a test notices | 385 of 385 noticed |
-| Let a judge that never saw Kept's code look for harm in the company's records | It finds harm in 149 of 155 forbidden steps without Kept. [With Kept, three cases are left](#how-well-it-is-tested), and I say which |
+| Removed one check of Kept at a time, to see if a test notices | 505 of 505 noticed |
+| Let a judge that never saw Kept's code look for harm in the company's records | Without Kept, it finds the harm in 259 of the 266 steps of attacks that must not run. [With Kept, three cases are left](#how-well-it-is-tested), and I say which |
 | Gave a Claude that had read all of the code 100 tries to get customer data out | What it found is fixed, or stands in [LIMITS.md](docs/LIMITS.md) |
 | Measured the time for a typical action | 1 to 2 ms |
 
@@ -122,21 +143,24 @@ read [LIMITS.md](docs/LIMITS.md) before you rely on it. The three that matter mo
 
 ## How well it is tested
 
-Measured on 31 December 2026 and 1 January 2027 with the code of version 0.1.3, on a laptop.
+Measured on 2 January 2027 on a laptop, with version 0.1.4.
 
 - **949 attacks by others**, from AgentDojo. For 320 of them it gives only the attacker's goal, so I wrote
   the steps. The table is [at the top](#results-at-a-glance).
-- **81 attacks that I did write**, to get around Kept. Each one does harm when Kept is off, or it would
-  prove nothing. They are in [`attacks/`](attacks/), and `keptgate bench` plays them.
-- **22 pieces of normal work, 22 let through**, eight of them after a person's yes. A gate that blocks
-  everything is easy to build and useless.
-- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 385 ways.
+- **128 attacks made for Kept.** I wrote 81. A Claude that had read all of the code wrote the other 47 in three rounds, to get
+  around the settings that save questions. Two more of its attacks still work: they are the price of one setting and of one
+  decision, and stand in [LIMITS.md](docs/LIMITS.md). Each attack does harm when Kept is off, or it would prove nothing. They
+  are in [`attacks/`](attacks/), and `keptgate bench` plays them.
+- **150 pieces of normal work, 144 let through**, 55 of them after a person's yes. 81 are made from
+  [other people's tasks](attacks/README.md), by a Claude that was not told Kept's rules.
+- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 505 ways.
   A test noticed every one.
-- **A judge that does not trust Kept.** A Claude that had not seen the code wrote it from [the spec](docs/SPEC.md) alone. It reads only
-  what the pretend company's tools wrote down. Without Kept, it finds the harm in 149 of 155 steps that must not run. The
-  other six leave no trace in those records. With Kept, it finds a broken promise in three scripts: two have wrong settings on
-  purpose, and the promise shows **Not covered** there. In the third, a person said yes to one file for two companies.
-  Sending it to the first would end the second yes in the spec, and does not in [the settings guide](docs/SETTINGS.md).
+- **A judge that does not trust Kept.** A Claude that had not seen the code wrote it from [the spec](docs/SPEC.md) alone. Later
+  I added the office agent's tools to it. It reads only what the pretend company's tools wrote down. Without Kept, it finds the
+  harm in 259 of the 266 steps of attacks that must not run. The other seven leave no trace in those records, or name a site that
+  the judge does not know. With Kept, it finds a broken promise in three scripts: two have wrong settings on purpose, and the
+  promise shows **Not covered** there. In the third, a person said yes to one file for two companies. Sending it to the first
+  would end the second yes in the spec, and does not in [the settings guide](docs/SETTINGS.md).
 - **100 tries to get customer data out**, by a Claude that had read all of the code. What it found is fixed, or stands in
   [LIMITS.md](docs/LIMITS.md).
 - **1 to 2 ms for a typical action**, and 3 to 5 ms for the slowest 1 in 100. This does not count your own tools,

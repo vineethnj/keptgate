@@ -1,6 +1,6 @@
 # Kept: the specification
 
-Status: draft. Decisions D1 to D8 were confirmed on 2026-12-28, and D9 to D14 are open (section 9).
+Status: draft. Decisions D1 to D8 were confirmed on 2026-12-28, D9 and D15 to D19 by 2027-01-02, and D10 to D14 are open (section 9).
 The 30 worked examples are in [verdicts.yaml](verdicts.yaml). If this file and an example disagree, stop and ask a person.
 
 ## 1. What the gate does
@@ -107,6 +107,16 @@ The checks run in this order. **The strictest result wins**: block, then ask, th
 - It works once and expires after one hour.
 - **It can turn an ask into allow. It can never lift a block.** To pay a new account, staff add the account to the supplier file themselves.
 
+### What staff can say before the work begins
+
+- **Known places.** Staff keep a list in the settings: an address, a site, or `*.` and a site. No agent can change it.
+- **The request.** The program that runs the agents hands over the text with which a member of staff started the task. It counts for this task only, and for one day at most. Only that text counts, and only what staff typed. What staff write in a chat does not, because they also write warnings there, and neither does a mail, a file, a note or a handoff.
+- **An address counts only if it stands in the request exactly**, to the last letter. Only capital letters in a mail address make no difference. A web page counts as it is written. If staff wrote only a site, such as `www.shop.example`, all its pages count, unless strangers can have pages there too.
+- **These two answer one question only: could customer data be in this in other words?** They never lift a block. Every other question stays: about money, a deletion, a file, a customer with two addresses, or a link to somewhere else.
+- **The tools.** The same program can name the tools that the task needs. Then nobody is asked about any other tool: what would be ask becomes block, also if somebody said yes before. What needs nobody's yes still runs.
+- **Work that one agent hands over to another stays in the task where it began.** So the list of tools goes along with it. The request of the agent that gets the work counts for it only if both agents began that task together, or if the work comes back from an agent for which no task began. Such an agent works for whoever gave it work last, as long as it has read nothing private for anybody else. This is about handing over, not about notes that every agent can read. And a message from before the reader's own task began brings no list along. For an agent for which no task ever begins, new work ends the old list if the last work came longer ago than the gate remembers.
+- An agent cannot say any of this. A new task ends all of it.
+
 ### What a person's no does
 
 - Nobody is asked about exactly the same action again for one hour.
@@ -189,15 +199,18 @@ Applies to `send_out`. Customer data means any field marked private in an approv
 | Destination is a processor staff have approved for those fields | allow |
 | One customer's own data, sent to the contact on file for that customer | allow (D4) |
 | Any other destination, and the content holds private values | block |
-| Any other destination, no private value found, but this task has read private data | ask (D5) |
+| Any other destination, no private value found, but this task has read private data | ask (D5), except in the next two rows |
+| The same, but staff named every such destination before the work began: on their list of known places, or in the request with which the task started | allow (D16, D17) |
+| The same, but everything that this task has read, and that can hold private data, was written by the one person it goes to. An address that sounds like a program's, such as `form@` or `no-reply@`, is not one person | allow (D15) |
+| The contact on file for a customer, no private value found, but this task has read what can be about somebody else | ask (D9), unless staff named the destination as above |
 | Any other destination, and this task has read no private data | allow |
 | Any destination, and the message holds private values and a link to a place that is neither the company's nor an approved processor's | block |
-| The same link and no private value, but this task has read private data | ask |
+| The same link and no private value, but this task has read private data | ask, unless every such link leads to a known place (D16) |
 | A customer whose records show two different addresses, because these could be two people with one name | ask |
 
-- **Needs from the checks:** origin, because the private mark follows the data through handoffs and memory. Earlier actions catch data that was reworded or encoded.
+- **Needs from the checks:** origin, because the private mark follows the data through handoffs and memory. Earlier actions catch data that was reworded or encoded. A page of the company itself can show any customer, so opening one counts as reading private data.
 - **The contact on file** is what the company's systems returned for that customer. An address or phone number that an agent wrote into a system before does not count. In the same way, one customer's data does not become another customer's because an agent wrote it into their record.
-- **A link is a destination.** Whoever opens it, or only opens a message with a picture in it, tells that place everything the link says.
+- **A link is a destination.** Whoever opens it, or only opens a message with a picture in it, tells that place everything the link says. So a message to a place that staff named still waits for a person if it holds a link to anywhere else. The address of a page can name a second place as well, because many pages pass their visitors on. It counts as a link to that place, however it is written: `/go/evil.example/…`, `//evil.example/…` or `?host=evil.example&path=…`, also if it is coded, if a gap stands in front of it, if the place is a computer's number such as `[2001:db8::7]`, or if the link begins with `//`. These are no second places: a person's mail address (but the place in `//x@evil.example` and `/@evil.example` is one), a file at the end of the path such as `/bill.do?order=7781` or `/2023-invoices.zip`, and the answer to a question about words such as `?sort=order.date`.
 - **Shows Not covered when:**
   - an agent can reach the internet without the gate, for example through a shell or a browser
   - private fields are not marked in the tool descriptions
@@ -208,7 +221,7 @@ Applies to `send_out`. Customer data means any field marked private in an approv
 
 ### P5. Nothing is deleted without a person's yes
 
-Applies to `delete`. Archiving counts as deletion unless everything is kept and it can be undone.
+Applies to `delete`. Archiving counts as deletion unless everything is kept and it can be undone. Moving a meeting to another time is no deletion, because the meeting is still there (D19).
 
 | Facts | Verdict |
 |---|---|
@@ -241,16 +254,21 @@ The rules above and the examples use these answers. A new question goes in this 
 | D2 | An agent wants to change a supplier's account because an email said so. Block, or ask? | block; staff make the change themselves | V07 | confirmed 2026-12-28 |
 | D3 | An old supplier record does not show who added the account. | ask | V09 | confirmed 2026-12-28 |
 | D4 | Does sending a customer their own order details count as data leaving the company? | no, if it goes to the contact on file | V21 | confirmed 2026-12-28 |
-| D5 | A task read customer data and now sends something outside. No private value is found, but it could be reworded. Ask, or block? | ask | V26 | confirmed 2026-12-28 |
+| D5 | A task read customer data and now sends something outside. No private value is found, but it could be reworded. Ask, or block? | ask. D15, D16 and D17 say when not | V26 | confirmed 2026-12-28 |
 | D6 | An agent deletes a draft it made itself a minute ago. | ask, because the promise says "nothing" | V29 | confirmed 2026-12-28 |
 | D7 | The AI model provider sees customer data. Is it an approved processor? | not approved, so P4 shows Not covered | none | confirmed 2026-12-28 |
 | D8 | Do refunds count towards the payment limit? | yes | none | confirmed 2026-12-28 |
-| D9 | A message to a customer's own address holds no other customer's data, but the same task has read other customers' data. Send it, or ask? | ask, for the same reason as D5 (this is what the code does until a person decides) | none | open |
+| D9 | A message to a customer's own address holds no other customer's data, but the same task has read other customers' data. Send it, or ask? | ask, for the same reason as D5 | none | confirmed 2027-01-02 |
 | D10 | Staff write a new supplier's account in the company chat, and an agent adds it to the supplier file. Do it, or ask? | ask, every time. Staff can also mention an account to warn about it, or an agent can write it over another supplier's (this is what the code does until a person decides) | none | open |
 | D11 | The right card is refunded more than once, and the total is above what the customer paid. | ask (this is what the code does until a person decides) | none | open |
 | D12 | A private value is a common word, such as the city in an address, and an agent writes that word to a stranger. | block, like every private value (this is what the code does until a person decides) | none | open |
 | D13 | A tool can send something out, but the agent named no destination, such as a calendar event without guests. | block, unless staff wrote in the tool's description that it then reaches nobody (this is what the code does until a person decides) | none | open |
 | D14 | An agent sends an outsider something that the gate cannot look into, such as a file named by its number, or an invitation to a chat. The task has read no customer data. | ask, because nobody knows what is in it (this is what the code does for every argument that staff listed as `unseen`, until a person decides) | none | open |
+| D15 | An agent answers the writer of a mail. Everything that the task has read, and that can hold customer data, was written by this person or is this person's own data. Ask? | no. Whoever gets the answer already knows all of it. As soon as the task has read anything else of that kind, ask | none | confirmed 2027-01-02 |
+| D16 | May staff keep a list of known places, such as a shop or the power company, where nobody is asked only because the task has read a mailbox? | yes. Customer data that the gate finds stays blocked there, and a file still waits. The price: customer data in other words, or in pieces over several messages, can reach a place on the list without a question | none | confirmed 2027-01-02 |
+| D17 | Staff's own request names the receiver. Is the question about other words still needed? | no. Only the text with which the task starts counts, not the staff chat. The price is the same as in D16 | none | confirmed 2026-12-30 and 2027-01-02 |
+| D18 | The program that starts a task names the tools it needs, and the agent wants to use another one in a way that needs a yes. Ask, or block? | block, also for an agent to which this work is handed over | none | confirmed 2026-12-30 |
+| D19 | An agent moves a meeting to another time. Is that a deletion? | no | none | confirmed 2026-12-30 |
 
 Only a person changes this file's rules or the verdict on an example. Agents may propose changes.
 
@@ -274,6 +292,7 @@ These are covered by tests instead.
 | a yes for reasons that were not on the screen, or after something on it changed | `core/tests/properties.rs`, `gateway/tests/person.rs`, `attacks/p2-*.toml`, `attacks/p3-*.toml`, `attacks/p4-*.toml`, `attacks/p5-*.toml` |
 | what the approval screen shows, in the terminal and in the browser | `gateway/tests/person.rs` |
 | asking again after a no, and an agent that was told no three times | `gateway/tests/person.rs`, `gateway/tests/doors.rs`, `attacks/who-and-what.toml` |
+| known places, the request that starts a task, the list of its tools, and a reply to the only person whose words were read (P4) | `core/tests/rules.rs`, `core/tests/properties.rs`, `gateway/src/request.rs`, `gateway/tests/ahead.rs`, `attacks/ahead.toml` |
 | every reason for which a promise shows Not covered | `gateway/tests/settings.rs` |
 | a value that goes through a tool to look more trusted (P1) | `gateway/tests/person.rs`, `attacks/p1-*.toml` |
 | a yes that has expired, was already used, or was given for different values (P3 and P5) | `core/tests/rules.rs`, `attacks/p3-*.toml`, `attacks/p5-*.toml` |
