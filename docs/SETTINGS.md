@@ -24,6 +24,7 @@ destinations = ["meridian.example", "*.meridian.example"]
 | `approval_valid_minutes` | How long a person's yes can be used. Default 60. |
 | `allow_store_credit_when_card_closed` | Default `false`: store credit waits for a person. |
 | `destinations` | Your own addresses: a full address, a domain, or `*.domain` for its subdomains. A domain does not include its subdomains. Name your web addresses too: a link to any other place stops a message that holds customer data. |
+| `known_places` | Other places that you know and write to often, such as a shop, the power company or your tax adviser, written in the same way: `["shop.example", "*.shop.example"]`. Once an agent has read a mailbox, a person is normally asked about every message to an outsider, because customer data could be in it in other words. For these places nobody is asked about that. Customer data that Kept recognises stays blocked there, and a file still waits. List only places that you would trust with what stands in your mailbox, one by one. With a place where strangers have addresses too, such as `gmail.com`, P4 shows **Not covered**. |
 
 ## `[servers]`: where the tools are
 
@@ -47,8 +48,8 @@ The gate refuses a plain `http://` address on another computer, because everyone
 the key and the data. Set `allow_http = true` only if nobody can listen there, such as between two
 containers on one machine.
 
-A tool that runs through the SDK cannot have the label `staff` or a `contact`: the agent's own program
-reports what came back, so it could say anything.
+A tool that runs through the SDK cannot have the label `staff`, a `contact` or `written_by`: the agent's own
+program reports what came back, so it could say anything.
 
 A program sees only what you list in `env` and `env_from`, plus a few harmless system variables. It
 never sees the gate's other secrets.
@@ -79,7 +80,7 @@ parts, not both.
 | `refund` | Returning money to a customer | `order`, `amount`, `card` (or `always_original_card = true`), and an `[orders]` section |
 | `payee_change` | Adding or changing an account on the supplier file. It waits for a person, and is blocked unless a `staff` tool returned the account. | `account` |
 | `send_out` | Email, uploads, web requests, and anything else that can leave the company. Opening a web page counts too, because the address can carry data. | `destination` (unless `may_have_no_destination` is set), and `content` (every text that is sent) if the tool takes any |
-| `delete` | Removing data, or overwriting it with no copy kept | `items` |
+| `delete` | Removing data, or overwriting it with no copy kept. Moving something to an archive or a bin counts too, unless an agent can bring it back by itself. Moving a meeting to another time does not: it is still there, so `read` is right for a tool that does only that. | `items` |
 
 If a tool could be two types, choose the more dangerous one. Never describe a shell: one command can
 do all of these.
@@ -105,7 +106,8 @@ More settings for a tool:
 |---|---|
 | `outside_fields` | Fields in the result that an outsider can write, such as a supplier's `notes`. Everything inside them counts too. |
 | `private` | Fields in the result that hold customer data. Everything inside a listed field counts, so name the personal fields themselves, such as `street`, and not a whole `address` with its city and country: a listed value blocks every message to a stranger that holds it, and a city can be in many. |
-| `may_hold_customer_data` | `true` if the text can hold customer data that the gate cannot recognise, such as a mailbox or a chat where customers or your agents write. After reading it, a person is asked before anything goes to a stranger or to a customer. `false` if no customer and no agent can write there, such as a weather report. For a tool with the label `outside` or `customer` and nothing in `private`, P4 shows **Not covered** until you say which. |
+| `may_hold_customer_data` | `true` if the text can hold customer data that the gate cannot recognise, such as a mailbox or a chat where customers or your agents write. After reading it, a person is asked before anything goes to a stranger or to a customer. `false` if no customer and no agent can write there, such as a weather report. A page of your own company, which means an address on your list of `destinations`, always counts as `true`. For a tool with the label `outside` or `customer` and nothing in `private`, P4 shows **Not covered** until you say which. |
+| `written_by` | For a mailbox with `may_hold_customer_data = true`: the field with the address of whoever wrote the mail, such as `from`. If an agent has read only what one person wrote, and that person's own orders, it can answer this person and nobody is asked. Use it only if **everything** in the record was written by that address. A help-desk ticket with notes by your colleagues is not like that, and neither is a whole conversation in one record, or a mailbox in which a web form writes for many people under one address. Every other tool that the agent reads with in this task must say `may_hold_customer_data`, or a person is asked as before. Anything without a readable address also counts as before. Not for tools in the agent's own program. |
 | `customer` | The field that says which customer a record is about, such as a customer number. It must be different for every person, so do not use a name: two people can share it. If two records with one value show different addresses, a person is asked. |
 | `contact` | Fields with that customer's own email address or phone number. A customer's own data may be sent there, and to no other spelling of it. An address that an agent gave to a tool before does not count, so set `looks_things_up` on a tool that finds customers by their address. |
 | `looks_things_up` | For `read`: `true` if the tool only finds what others wrote, such as a search. It must keep nothing of what the agent gives it, and work nothing out from it. Without this, a value that an agent sent to the tool is never trusted more later than it was then, a `staff` tool that was given a stranger's value returns nothing that counts as from staff, looking at a file ends a yes for it, and an address that an agent searched for does not count as the customer's own. |
@@ -243,6 +245,41 @@ curl http://127.0.0.1:4700/v1/new-task -H "Authorization: Bearer $KEY" \
 
 An agent's own key is refused there: an agent that could do this could shake off what it has read. Do
 not send it while the agent still remembers the old task.
+
+**Say what the task is, and fewer questions are left.** Both of these are optional:
+
+```json
+{
+  "agents": ["support_agent"],
+  "request": "Send our price list to ana@shop.example and put the call with her into my calendar.",
+  "tools": ["mail.send", "calendar.add"]
+}
+```
+
+- **`request`** is what a member of staff wrote to start this task. An address that stands in it exactly counts as named
+  by staff, like a known place, for this task and for one day at most. A web page counts as it is written. A site
+  without a page, such as `www.shop.example`, counts with all its pages, unless strangers can have pages there too. Write
+  `www.` or `https://` in front: otherwise Kept reads only endings such as `.com` and `.org` as a site.
+  **Hand over only what staff typed.** Never the mail or the ticket that started the task, and no text that a program
+  put together out of one: then a stranger would name the receiver. Kept takes only addresses out of the text. It does
+  not understand "never write to x@shop.example", and x@shop.example counts all the same.
+- **`tools`** are the tools that the work needs, written as in `[agents]`. Every question about another tool then becomes
+  a block. So somebody who tricks the agent cannot even get a question on your screen about deleting your files, if the
+  task is to answer a mail. Tools that need nobody's yes still run. Without `tools`, nothing changes. If a tool is
+  missing in the list, that part of the work stops, and the agent is told why.
+- **Name every agent that works on the task in one call.** Work that one agent hands over to another takes the list of tools
+  along, so the list must also hold what the second agent needs. The request counts for both only if they began together, or
+  if the second agent began no task and hands its work back. A message that an agent had not read before its new task
+  brings no list along. An agent that is never named keeps the list of its last work, and of two lists only what stands on
+  both is left. With `task_hours`, new work replaces the list if the last work came longer ago than that.
+
+In Python, with that key:
+
+```python
+Kept(key=ORCHESTRATOR_KEY).new_task(["support_agent"], request=what_staff_wrote, tools=["mail.send"])
+```
+
+Keep the key out of every agent's program. An agent that has it can name its own receiver.
 
 ## Commands
 

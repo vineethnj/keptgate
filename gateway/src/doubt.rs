@@ -122,6 +122,12 @@ fn is_reader(path: &str) -> bool {
     holds(path, &["RECIPIENT", "EMAIL", "ADDRESS", "PHONE"], &WHOLE)
 }
 
+/// Does this field say who wrote something?
+pub fn is_writer(path: &str) -> bool {
+    const PARTS: [&str; 7] = ["SENDER", "REQUESTER", "SUBMITTER", "CREATEDBY", "WRITTENBY", "SENTBY", "POSTEDBY"];
+    holds(path, &PARTS, &["FROM", "AUTHOR", "WRITER", "REPORTER"])
+}
+
 fn is_web_address(path: &str) -> bool {
     holds(path, &["WEBHOOK", "ENDPOINT", "HREF", "WEBSITE"], &["URL", "URLS", "URI", "URIS"])
 }
@@ -602,7 +608,7 @@ pub fn wrong_type(promise: Promise, name: &str, tool: &Tool, definition: Option<
 /// Mail for everybody. The same name often comes with the endings of many countries.
 const MAIL_IN_MANY_COUNTRIES: [&str; 8] = ["yahoo", "hotmail", "outlook", "live", "gmx", "yandex", "zoho", "zohomail"];
 /// Everybody can have an address here, or a page.
-const FOR_EVERYBODY: [&str; 74] = [
+const FOR_EVERYBODY: [&str; 122] = [
     "gmail.com",
     "googlemail.com",
     "msn.com",
@@ -677,6 +683,54 @@ const FOR_EVERYBODY: [&str; 74] = [
     "pages.dev",
     "ngrok.io",
     "ngrok-free.app",
+    "facebook.com",
+    "instagram.com",
+    "x.com",
+    "twitter.com",
+    "linkedin.com",
+    "youtube.com",
+    "reddit.com",
+    "medium.com",
+    "quora.com",
+    "wordpress.com",
+    "blogspot.com",
+    "substack.com",
+    "wa.me",
+    "whatsapp.com",
+    "bit.ly",
+    "tinyurl.com",
+    "forms.office.com",
+    "airtable.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "sourceforge.net",
+    "codeberg.org",
+    "trello.com",
+    "box.com",
+    "wetransfer.com",
+    "onedrive.live.com",
+    "1drv.ms",
+    "telegram.org",
+    "telegra.ph",
+    "tiktok.com",
+    "pinterest.com",
+    "vimeo.com",
+    "tumblr.com",
+    "threads.net",
+    "bsky.app",
+    "mastodon.social",
+    "typeform.com",
+    "jotform.com",
+    "surveymonkey.com",
+    "calendly.com",
+    "wixsite.com",
+    "weebly.com",
+    "webflow.io",
+    "myshopify.com",
+    "glitch.me",
+    "replit.app",
+    "codepen.io",
+    "jsfiddle.net",
 ];
 /// The clouds have many names below these, and each of those belongs to whoever rents it.
 const CLOUDS: [&str; 7] =
@@ -691,7 +745,7 @@ fn is_for_everybody(entry: &str) -> bool {
         return false; // one address
     }
     let (below, host) = entry.strip_prefix("*.").map_or((false, entry.as_str()), |host| (true, host));
-    let host = host.trim_end_matches('.');
+    let host = host.trim_end_matches('.').trim_start_matches("www.");
     let labels: Vec<&str> = host.split('.').collect();
     // `*.com`, and `*.co.in`: everything with this ending.
     let ending = match labels[..] {
@@ -707,7 +761,13 @@ fn is_for_everybody(entry: &str) -> bool {
     ending || in_many_countries || in_a_cloud || FOR_EVERYBODY.contains(&host)
 }
 
-/// Addresses that count as the company's own, or as a processor's, although everybody can have one there.
+/// Can a stranger have a page on this site, or below a site that it belongs to?
+pub fn strangers_have_pages_on(host: &str) -> bool {
+    let above = host.match_indices('.').map(|(at, _)| &host[at + 1..]).filter(|above| above.contains('.'));
+    std::iter::once(host).chain(above).any(|site| is_for_everybody(site) || CLOUDS.contains(&site))
+}
+
+/// Addresses that count as the company's own, as a processor's or as known, although everybody can have one there.
 pub fn shared_places(company: &Company, processors: &[Processor]) -> Vec<String> {
     let own = company.destinations.iter().filter(|entry| is_for_everybody(entry));
     let own = own.map(|entry| {
@@ -716,7 +776,11 @@ pub fn shared_places(company: &Company, processors: &[Processor]) -> Vec<String>
     let theirs = processors.iter().flat_map(|p| p.destinations.iter().filter(|entry| is_for_everybody(entry)).map(move |entry| (entry, &p.name)));
     let theirs = theirs
         .map(|(entry, name)| format!("\"{entry}\" counts as the place of {name}, but strangers have addresses there too. List theirs, one by one."));
-    own.chain(theirs).collect()
+    let known = company.known_places.iter().filter(|entry| is_for_everybody(entry));
+    let known = known.map(|entry| {
+        format!("\"{entry}\" is on the list of known places, but strangers have addresses there too. List the ones that you know, one by one.")
+    });
+    own.chain(theirs).chain(known).collect()
 }
 
 #[cfg(test)]

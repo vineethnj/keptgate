@@ -62,6 +62,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _reason(error: urllib.error.HTTPError) -> str:
+    try:
+        return f" It says: {json.load(error)['error']}"
+    except (OSError, ValueError, TypeError, KeyError):
+        return ""
+
+
 def _listen(lines: Any) -> None:
     with lines:
         for line in lines:
@@ -151,6 +158,16 @@ class Kept:
         """Tells the gate what came back, so that it can label it before the agent sees it."""
         self._post("/v1/report", {"action": action, "result": result})
 
+    def new_task(self, agents: list[str], *, request: str | None = None, tools: list[str] | None = None) -> None:
+        """Says that these agents begin something new, with an empty memory.
+
+        Only for the program that runs the agents, with the key of `@orchestrator`. `request` is what a member of
+        staff wrote to start this, and nobody else's words: an address in it counts as named by staff. `tools` are
+        the tools that the work needs. Then nobody is asked about any other tool, and the gate blocks it instead.
+        """
+        said = {"agents": agents, "request": request, "tools": tools}
+        self._post("/v1/new-task", {name: value for name, value in said.items() if value is not None})
+
     def _after(self, action: int, result: Any) -> None:
         # By now the function has run, so this must never look like an action that was blocked.
         try:
@@ -216,7 +233,7 @@ class Kept:
             with self._open(request, timeout=self._timeout) as reply:
                 answer = json.load(reply)
         except urllib.error.HTTPError as error:
-            raise Blocked(f"The gate refused the request ({error.code}).") from None
+            raise Blocked(f"The gate refused the request ({error.code}).{_reason(error)}") from None
         except (OSError, ValueError) as error:
             raise Blocked(f"The gate cannot be reached: {error}") from None
         if not isinstance(answer, dict):

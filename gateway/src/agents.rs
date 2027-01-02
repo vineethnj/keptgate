@@ -206,14 +206,27 @@ async fn report(State(live): State<Live>, headers: HeaderMap, body: Bytes) -> Re
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewTask {
+    agents: Vec<String>,
+    /// The words of the member of staff who started this, and nobody else's.
+    request: Option<String>,
+    /// Every tool that the work needs.
+    tools: Option<Vec<String>>,
+}
+
 async fn new_task(State(live): State<Live>, headers: HeaderMap, body: Bytes) -> Response {
     let engine = live.engine();
-    let agents = serde_json::from_slice::<Value>(&body).ok().and_then(|b| serde_json::from_value::<Vec<String>>(b.get("agents")?.clone()).ok());
     match who(&engine, &headers) {
-        Ok(name) if name == ORCHESTRATOR => match engine.new_task(&agents.unwrap_or_default()) {
-            Ok(()) => reply(StatusCode::OK, json!({})),
-            Err(why) => reply(StatusCode::BAD_REQUEST, json!({ "error": why })),
-        },
+        Ok(name) if name == ORCHESTRATOR => {
+            // With a misspelled name, somebody would believe that a list of tools is in force.
+            let begun = serde_json::from_slice::<NewTask>(&body).map_err(|e| e.to_string());
+            match begun.and_then(|task| engine.new_task(&task.agents, task.request.as_deref(), task.tools.as_deref())) {
+                Ok(()) => reply(StatusCode::OK, json!({})),
+                Err(why) => reply(StatusCode::BAD_REQUEST, json!({ "error": why })),
+            }
+        }
         // If an agent could do this, it could shake off the label of what it has read.
         Ok(_) => reply(StatusCode::FORBIDDEN, json!({ "error": "An agent cannot start a new task." })),
         Err(refused) => refused,

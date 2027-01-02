@@ -9,6 +9,7 @@ use crate::config::{Config, Source, Suppliers, Tool};
 use crate::doubt;
 use crate::link;
 use crate::mcp;
+use crate::request::Brief;
 use crate::store::{self, Approval, Routes, Sighting, Store, Task, Use, Work};
 use crate::upstream::{Local, Problem, Upstream};
 use crate::values::{self, Owner, plain, scalar};
@@ -387,8 +388,13 @@ impl Engine {
             Some(Upstream::Sdk) => {
                 // The agent's program sees the result before the gate does, and may never report it.
                 let private = tool.reads_customer_data();
-                let read =
-                    Task { label: Some(tool.label), read_private: private, customers: private.then(|| unreported(event)).into_iter().collect() };
+                let mut read = Task { label: Some(tool.label), read_private: private, ..Task::default() };
+                read.customers.extend(private.then(|| unreported(event)));
+                read.writers.extend(nobody_said(tool).then(|| NOT_SAID.to_owned()));
+                if self.opens_our_page(tool, &args) {
+                    read.read_private = true;
+                    read.customers.insert(String::new());
+                }
                 let marked = self.store().work(|w| self.taint(w, agent, &read, self.now()));
                 return if marked.is_ok() { done(json!({}), Some(args)) } else { done(self.withhold(), None) };
             }
@@ -759,6 +765,14 @@ impl Engine {
         let nothing = Found::default();
         let found = found.as_ref().unwrap_or(&nothing);
         let task = w.task(agent, self.task_since(now))?;
+        let began = w.brief(agent)?;
+        let needs = began.as_ref().and_then(|(_, brief)| brief.tools.as_ref());
+        let not_in_task = [needs, task.tools.as_ref()].into_iter().flatten().any(|tools| !tools.contains(name));
+        // The list of tools holds until the next task. What staff asked for does not stay true for long, and it says
+        // nothing about work that came from another task.
+        let same_task = |brief: &Brief| task.began.iter().all(|id| *id == brief.id);
+        let request = began.filter(|(at, brief)| *at > now - DAY && *at >= self.task_since(now) && same_task(brief));
+        let request = request.map(|(_, brief)| brief).unwrap_or_default();
         let mut facts = Facts {
             agent: agent.into(),
             tool: name.into(),
@@ -767,6 +781,7 @@ impl Engine {
             tool_unchanged: found.tool_unchanged,
             agent_may_use_tool: self.config.agents.get(agent).is_some_and(|tools| tools.contains(name)),
             held_label: task.label.unwrap_or_default(),
+            not_in_task,
             store_credit_allowed: self.config.company.allow_store_credit_when_card_closed,
             ..Facts::default()
         };
@@ -827,7 +842,7 @@ impl Engine {
                 let from_tools = w.labels(&account)?.into_iter().filter(|(how, _)| how == "returned").map(|(_, label)| label);
                 facts.account_label = Some(from_tools.max().unwrap_or_default());
             }
-            Action::SendOut => self.send_facts(w, tool, args, &task, &mut facts)?,
+            Action::SendOut => self.send_facts(w, tool, args, &task, &request, &mut facts)?,
             Action::Handoff | Action::MemoryWrite => {
                 let texts: Vec<String> = tool.content.iter().filter_map(|p| values::at(args, p)).flat_map(values::all_text).collect();
                 facts.held_label = text_label(w, &task, &texts)?;
@@ -877,7 +892,7 @@ impl Engine {
         Ok(facts.card.as_ref().map(|card| if credit { card.clone() } else { plain(card) }))
     }
 
-    fn send_facts(&self, w: &mut Work, tool: &Tool, args: &Value, task: &Task, facts: &mut Facts) -> Result<(), String> {
+    fn send_facts(&self, w: &mut Work, tool: &Tool, args: &Value, task: &Task, request: &Brief, facts: &mut Facts) -> Result<(), String> {
         facts.task_read_private = Some(task.read_private);
         let private = w.private.find(w.marker, &values::as_texts(args));
         facts.private_found = Some(!private.is_empty());
@@ -904,6 +919,8 @@ impl Engine {
 
         let mut customers: Option<BTreeSet<String>> = None;
         let mut all = Destination::Company;
+        // Every place outside, as a fingerprint of its address, and whether staff said before that it may be one.
+        let (mut outside, mut listed, mut named, mut met) = (BTreeSet::new(), true, true, BTreeSet::new());
         let covered = |fields: &BTreeSet<String>| {
             (!private.is_empty() || !task.read_private) && private.iter().flatten().all(|owner| fields.contains(&owner.field))
         };
@@ -915,10 +932,15 @@ impl Engine {
             } else if self.config.processors.iter().any(|p| known(&p.destinations) && covered(&p.fields)) {
                 Destination::Processor
             } else {
+                let on_list = known(&self.config.company.known_places);
+                listed &= on_list;
+                named &= on_list || request.names(place);
+                outside.insert(address.as_ref().map(|a| w.marker.mark(a.whole())));
                 let here = contact(place).map(|c| w.customers_with_contact(&c)).transpose()?.unwrap_or_default();
                 if here.is_empty() {
                     Destination::Other
                 } else {
+                    met.extend(here.iter().cloned());
                     customers = Some(customers.map_or(here.clone(), |c| c.intersection(&here).cloned().collect()));
                     Destination::Customer
                 }
@@ -929,24 +951,47 @@ impl Engine {
                 _ => Destination::Other,
             };
         }
+        facts.known_place = !outside.is_empty() && listed;
+        facts.place_in_request = !outside.is_empty() && named;
+        let wrote_it_all = |who: &Option<String>| who.as_ref().is_some_and(|who| task.writers.len() == 1 && task.writers.contains(who));
+        facts.read_only_theirs = outside.len() == 1 && outside.iter().all(wrote_it_all) && task.customers.is_empty();
         // The message can go to the right place and still carry data out, with a link that somebody else can read.
         let mut rest = args.clone();
         tool.destination.iter().for_each(|path| values::set(&mut rest, path, Value::Null));
-        facts.link_outside = values::all_text(&rest).iter().any(|text| {
-            link::leads_elsewhere(text, &|place: &Address| {
+        let rest = values::all_text(&rest);
+        // A page can also pass its visitors on: `https://ours.example/go?to=https://evil.example/9108`.
+        let pages: Vec<&String> = places.iter().filter(|place| place.contains("://") && !request.names_page(place)).collect();
+        let leads_elsewhere = |more: &[String]| {
+            let ours = |place: &Address| {
                 let known = |list: &[String]| list.iter().any(|entry| place.is(entry));
-                known(&self.config.company.destinations) || self.config.processors.iter().any(|p| known(&p.destinations) && covered(&p.fields))
-            })
-        });
+                known(&self.config.company.destinations)
+                    || known(more)
+                    || self.config.processors.iter().any(|p| known(&p.destinations) && covered(&p.fields))
+            };
+            let passes_on = |page: &&String| {
+                let itself = Address::read(page);
+                link::leads_elsewhere(page, &|place| ours(place) || itself.as_ref().is_some_and(|page| page.whole() == place.whole()))
+            };
+            rest.iter().any(|text| link::leads_elsewhere(text, &ours)) || pages.iter().any(passes_on)
+        };
+        facts.link_outside = leads_elsewhere(&[]);
+        facts.links_known = facts.link_outside && !leads_elsewhere(&self.config.company.known_places);
         if all == Destination::Customer {
             let customers = customers.unwrap_or_default();
-            for customer in &customers {
-                facts.contact_in_doubt |= w.is_doubted(customer)?;
+            // With two addresses of one customer, only this customer counts. Otherwise everybody does who could be meant.
+            if !customers.is_empty() {
+                met.clone_from(&customers);
             }
             // Everything private in the message must belong to one person: the one it is going to.
             let theirs = customers.iter().find(|c| private.iter().all(|owners| owners.iter().any(|o| o.customer.as_ref() == Some(c))));
             facts.only_this_customers_data = Some(theirs.is_some());
-            facts.task_read_other_customers = Some(theirs.or(customers.first()).is_none_or(|c| task.customers.iter().any(|t| t != c)));
+            // Without `written_by`, reading somebody's words already counts as having read about others. With it, a text
+            // of which nobody said anything must count as well.
+            let by_others = task.writers.iter().any(|who| who != NOT_SAID) && task.writers.iter().any(|who| !outside.contains(&Some(who.clone())));
+            facts.task_read_other_customers = Some(by_others || theirs.or(customers.first()).is_none_or(|c| task.customers.iter().any(|t| t != c)));
+        }
+        for customer in &met {
+            facts.contact_in_doubt |= w.is_doubted(customer)?;
         }
         facts.destination = Some(all);
         Ok(())
@@ -1072,6 +1117,9 @@ impl Engine {
                 read.read_private = true;
                 for record in &records {
                     self.record_private(w, tool, record, None, false, &mut read, &mut Reached::default())?;
+                    if about_nobody(tool, record, &mut read.customers) {
+                        read.writers.insert(String::new());
+                    }
                 }
                 // Everything in plain text that looks personal counts.
                 for text in &texts {
@@ -1084,6 +1132,26 @@ impl Engine {
                 }
             }
             if tool.may_hold_customer_data == Some(true) && !own_words {
+                read.read_private = true;
+                // Anything without a writer that the gate can read could be about anybody.
+                let mut writers: BTreeSet<Option<String>> = texts.iter().map(|_| None).collect();
+                match &tool.written_by {
+                    Some(field) => records.iter().for_each(|record| writers_in(record, field, &None, &mut writers)),
+                    None => drop(writers.insert(None)),
+                }
+                for who in writers {
+                    match who {
+                        Some(address) => read.writers.insert(w.marker.mark(&address)),
+                        None => read.customers.insert(String::new()),
+                    };
+                }
+            }
+            let answered = !own_words && (!texts.is_empty() || records.iter().any(says_something));
+            if answered && nobody_said(tool) && !name.starts_with("kept.") {
+                read.writers.insert(NOT_SAID.to_owned());
+            }
+            // Staff speak of the pages of others when they say that no customer data can be on a page.
+            if answered && args.is_some_and(|args| self.opens_our_page(tool, args)) {
                 read.read_private = true;
                 read.customers.insert(String::new());
             }
@@ -1102,6 +1170,13 @@ impl Engine {
             // After a time-out, nobody knows whether it still goes on.
             if problem == Some("unknown") { Ok(()) } else { w.used_until(event, ended, now) }
         })
+    }
+
+    /// Is this a page of our own company? Our systems show what strangers' pages cannot.
+    fn opens_our_page(&self, tool: &Tool, args: &Value) -> bool {
+        let places = tool.destination.iter().filter_map(|path| values::at(args, path)).flat_map(values::leaves);
+        let pages = places.filter(|place| place.contains("://")).filter_map(|place| Address::read(&place));
+        pages.into_iter().any(|page| self.config.company.destinations.iter().any(|entry| page.is(entry)))
     }
 
     /// Remembers whose data this is and where each customer can be reached. `reached` collects the addresses and the
@@ -1201,7 +1276,9 @@ impl Engine {
             match name {
                 "kept.remember" => {
                     let note = text("note");
-                    w.write_note(now, agent, None, &state(w, &note)?, &note)?;
+                    // Everybody can read it, for any task.
+                    let state = Task { began: BTreeSet::new(), tools: None, ..state(w, &note)? };
+                    w.write_note(now, agent, None, &state, &note)?;
                     Ok(mcp::text("Saved.", false))
                 }
                 "kept.hand_over" => {
@@ -1209,7 +1286,16 @@ impl Engine {
                     if !self.config.agents.contains_key(&to) {
                         return Ok(mcp::text("There is no agent with that name.", true));
                     }
-                    w.write_note(now, agent, Some(&to), &state(w, &message)?, &message)?;
+                    // The work goes on there, so what was said about the task goes along with it. An agent for which no
+                    // task began works for those who gave it the work.
+                    let (mut state, brief) = (state(w, &message)?, w.brief(agent)?.map(|(_, brief)| brief));
+                    if let Some(brief) = &brief {
+                        state.needs_only(brief.tools.as_ref());
+                    }
+                    if brief.is_some() || state.began.is_empty() {
+                        state.began.insert(brief.unwrap_or_default().id);
+                    }
+                    w.write_note(now, agent, Some(&to), &state, &message)?;
                     Ok(mcp::text(&format!("Handed over to {to}."), false))
                 }
                 "kept.recall" => {
@@ -1217,7 +1303,17 @@ impl Engine {
                     show(w, notes)
                 }
                 "kept.inbox" => {
-                    let notes = w.notes(Some(agent), NOTES_SHOWN)?;
+                    let mut notes = w.notes(Some(agent), NOTES_SHOWN)?;
+                    if let Some((began, _)) = w.brief(agent)? {
+                        // A message from before this task began says nothing about the tools that this task needs.
+                        notes.iter_mut().filter(|note| note.at < began).for_each(|note| note.state.tools = None);
+                    } else if let Some(newest) = notes.iter().map(|note| note.at).max() {
+                        // Nobody says when this agent begins a new task. So it does when new work arrives, as far as it
+                        // remembers nothing that matters from the last one. Each message is read only once.
+                        let old = |note: &&mut store::Note| note.at < newest && note.state.holds_nothing();
+                        notes.iter_mut().filter(old).for_each(|note| note.state.began.clear());
+                        w.new_work(agent, self.task_since(now), now)?;
+                    }
                     show(w, notes)
                 }
                 _ => Err("no such tool".into()),
@@ -1442,19 +1538,37 @@ impl Engine {
         })
     }
 
-    /// The program that runs the agents says that these agents begin a new piece of work.
-    pub fn new_task(&self, agents: &[String]) -> Result<(), String> {
+    /// The program that runs the agents says that these agents begin a new piece of work. It can also hand over the
+    /// request that staff wrote, and the tools that this work needs.
+    pub fn new_task(&self, agents: &[String], request: Option<&str>, tools: Option<&[String]>) -> Result<(), String> {
         if let Some(unknown) = agents.iter().find(|a| !self.config.agents.contains_key(*a)) {
             return Err(format!("there is no agent called \"{unknown}\""));
         }
         if agents.is_empty() {
             return Err("say which agents begin a new task".into());
         }
-        let now = self.now();
+        // A name with a mistake in it would silently stop work that was meant to go on.
+        if let Some(unknown) = tools.into_iter().flatten().find(|tool| !self.config.tools.contains_key(*tool)) {
+            return Err(format!("there is no tool called \"{unknown}\" in the settings. Write it as in [agents], such as mail.send"));
+        }
+        if request.is_some_and(|text| text.len() > values::LONGEST_CHECKED) {
+            return Err("the request is too long to be read".into());
+        }
+        let mut brief = request.map(Brief::read).unwrap_or_default();
+        brief.tools = tools.map(|tools| tools.iter().cloned().collect());
+        let mut said = Map::new();
+        if request.is_some() {
+            said.insert("named_in_request".into(), json!(brief.people.len() + brief.pages.len() + brief.sites.len()));
+        }
+        if let Some(tools) = &brief.tools {
+            said.insert("tools".into(), json!(tools));
+        }
+        let (said, now) = (Value::Object(said), self.now());
         self.store().work(|w| {
             for agent in agents {
-                w.end_task(agent)?;
-                w.log(now, "new_task", agent, "", "", &json!({}))?;
+                let line = w.log(now, "new_task", agent, "", "", &said)?;
+                brief.id = if brief.id == 0 { line } else { brief.id };
+                w.begin_task(agent, now, &brief)?;
             }
             Ok(())
         })
@@ -1998,6 +2112,97 @@ fn contents(result: &Value) -> (Vec<Value>, Vec<String>) {
     (records, texts)
 }
 
+/// Who wrote each part of a record: the address in the field that `written_by` names, for everything next to it and
+/// below it.
+fn writers_in(value: &Value, field: &str, above: &Option<String>, out: &mut BTreeSet<Option<String>>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|v| writers_in(v, field, above, out)),
+        Value::Object(map) => {
+            let own = values::at(value, field).map(|who| {
+                let who = who.as_str().and_then(address::writer)?;
+                (!address::is_a_program(&who)).then(|| who.whole().to_owned())
+            });
+            let writer = own.as_ref().unwrap_or(above);
+            map.iter().filter(|(key, v)| writer.is_some() || !is_about_the_list(key, v)).for_each(|(key, v)| {
+                writers_in(v, field, writer, out);
+                // Some tools put a name, an address or a number where the name of a field should be.
+                if key.contains(['@', ' ']) || key.chars().filter(|c| c.is_numeric()).count() >= 5 {
+                    out.insert(writer.clone());
+                }
+            });
+        }
+        _ if says_something(value) => drop(out.insert(above.clone())),
+        _ => {}
+    }
+}
+
+/// Does this hold anything? A yes or no, or a count such as "12 messages", is nobody's data.
+fn says_something(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(_) => false,
+        Value::Number(number) => number.as_u64().is_none_or(|count| count >= 1_000),
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(items) => items.iter().any(says_something),
+        Value::Object(map) => map.values().any(says_something),
+    }
+}
+
+/// Stands for the writer of a text of which nobody said whether it can be about customers. No fingerprint looks like this.
+const NOT_SAID: &str = "?";
+
+/// Staff did not say whether the text of this tool can be about customers.
+fn nobody_said(tool: &Tool) -> bool {
+    tool.action == Action::Read && tool.private.is_empty() && tool.may_hold_customer_data.is_none()
+}
+
+/// A tool with private fields also gave a record without any, such as an order without a customer. Then nobody knows whom
+/// its words are about. If it names a customer, this one counts.
+fn about_nobody(tool: &Tool, value: &Value, customers: &mut BTreeSet<String>) -> bool {
+    // An order of a guest can have the fields of a customer, with nothing in them.
+    let private_here = |map: &Map<String, Value>| map.iter().any(|(key, v)| tool.private.contains(key) && says_something(v));
+    fn has_private(value: &Value, private_here: &impl Fn(&Map<String, Value>) -> bool) -> bool {
+        match value {
+            Value::Array(items) => items.iter().any(|v| has_private(v, private_here)),
+            Value::Object(map) => private_here(map) || map.values().any(|v| has_private(v, private_here)),
+            _ => false,
+        }
+    }
+    match value {
+        Value::Array(items) => items.iter().filter(|v| about_nobody(tool, v, customers)).count() > 0,
+        Value::Object(map) if private_here(map) => false,
+        Value::Object(map) => {
+            let within = map.values().any(|v| has_private(v, &private_here));
+            let named = tool.customer.as_ref().and_then(|key| map.get(key)).and_then(scalar).filter(|name| !plain(name).is_empty());
+            // An order often holds its customer as a part: `{ "items": ["Pens"], "buyer": { "email": … } }`.
+            let has_a_customer = |v: &Value| matches!(v, Value::Object(part) if private_here(part));
+            match named {
+                Some(name) => {
+                    customers.extend((!within).then_some(name));
+                    false
+                }
+                None if map.values().any(has_a_customer) => false,
+                None if within => {
+                    map.values().filter(|v| matches!(v, Value::Array(_) | Value::Object(_))).filter(|v| about_nobody(tool, v, customers)).count() > 0
+                }
+                None => says_something(value),
+            }
+        }
+        _ => says_something(value),
+    }
+}
+
+/// Next to a list of mails, some servers say where the next page begins and how many there are. Nobody wrote that.
+fn is_about_the_list(key: &str, value: &Value) -> bool {
+    // `nextPageToken`, `next_page_token` and `next-page-token` are the same three words.
+    let mut words = String::new();
+    for c in key.chars() {
+        words.extend(c.is_uppercase().then_some(' '));
+        words.extend(c.to_lowercase().map(|c| if c.is_alphanumeric() { c } else { ' ' }));
+    }
+    let short = scalar(value).is_some_and(|text| text.len() < 200 && !text.contains(|c: char| c.is_whitespace() || c == '@'));
+    short && words.split(' ').any(|word| ["token", "cursor", "count", "total", "estimate", "etag"].contains(&word))
+}
+
 /// Is there a record in it, and not only a word such as `{"found": 0}`? A record has at least two values.
 fn has_a_record(value: &Value) -> bool {
     match value {
@@ -2163,6 +2368,68 @@ mod tests {
             (json!({}), None),
         ] {
             assert_eq!(ask(result.clone()), wanted, "{result}");
+        }
+    }
+
+    #[test]
+    fn a_record_without_a_customer_is_about_nobody() {
+        let settings = crate::config::Config::parse(crate::company::SETTINGS, std::path::Path::new(".")).unwrap();
+        let tool = &settings.tools["orders.find"];
+        let theirs = json!({ "customer": "C-1", "name": "Meera Pillai", "note": "Ring the bell" });
+        let guest = json!({ "order": "ORD-1", "note": "For Arjun, call him" });
+        for (record, nobody, named) in [
+            (theirs.clone(), false, ""),
+            (json!([]), false, ""),
+            (json!({ "orders": [], "count": 0 }), false, ""),
+            (json!({ "orders": [theirs], "message": "1 order found", "next": "b2" }), false, ""),
+            (guest.clone(), true, ""),
+            (json!([theirs, guest]), true, ""),
+            (json!({ "orders": [theirs], "from_guests": [guest] }), true, ""),
+            (json!("Nothing is here. Ask Arjun."), true, ""),
+            // The fields of a customer are there, and empty.
+            (json!({ "order": "ORD-1", "customer": "", "name": "", "email": null, "note": "For Arjun" }), true, ""),
+            (json!({ "order": "ORD-1", "note": "For Arjun", "buyer": { "name": " ", "email": "" } }), true, ""),
+            // It names a customer, and holds nothing private.
+            (json!({ "customer": "C-2", "note": "Ring the bell" }), false, "C-2"),
+            (json!([theirs, { "customer": "C-2", "note": "Ring" }]), false, "C-2"),
+            // The customer is a part of the order.
+            (json!({ "customer": "C-1", "items": ["Pens"], "buyer": { "name": "Meera Pillai" } }), false, ""),
+            (json!({ "order": "ORD-1", "items": [{ "title": "Pens" }], "buyer": { "name": "Meera Pillai" } }), false, ""),
+        ] {
+            let mut customers = BTreeSet::new();
+            assert_eq!(about_nobody(tool, &record, &mut customers), nobody, "{record}");
+            assert_eq!(customers.into_iter().collect::<String>(), named, "{record}");
+        }
+    }
+
+    #[test]
+    fn a_mail_has_a_writer_and_the_rest_of_the_answer_has_none() {
+        let of = |result: Value| {
+            let mut out = BTreeSet::new();
+            writers_in(&result, "from", &None, &mut out);
+            out.into_iter().map(|who| who.unwrap_or_else(|| "nobody".into())).collect::<Vec<_>>().join(" ")
+        };
+        let mail = json!({ "from": "Bob <bob@shop.example>", "body": "Hi", "files": [{ "name": "a.pdf" }] });
+        for (result, writers) in [
+            (json!([mail]), "bob@shop.example"),
+            (json!({ "emails": [mail], "nextPageToken": "a1b2c3d4", "resultSizeEstimate": 24_000, "total_count": 2_000 }), "bob@shop.example"),
+            (json!({ "emails": [mail], "more": true, "unread": 12 }), "bob@shop.example"),
+            (json!({ "emails": [mail], "unread": 98_100 }), "nobody bob@shop.example"),
+            (json!({ "emails": [mail], "note": "98100 55667" }), "nobody bob@shop.example"),
+            (json!({ "emails": [mail], "token": "call 98100 55667" }), "nobody bob@shop.example"),
+            (json!({ "emails": [mail], "next_cursor": "a1b2", "Total-Count": 1_200, "etag": "x" }), "bob@shop.example"),
+            (json!({ "emails": [mail], "cursor": "carl@y.example" }), "nobody bob@shop.example"),
+            (json!({ "emails": [mail], "account": "9810055667" }), "nobody bob@shop.example"),
+            (json!({ "emails": [mail], "country": "India" }), "nobody bob@shop.example"),
+            (json!({ "emails": [mail], "carl@y.example": 1 }), "nobody bob@shop.example"),
+            (json!({ "emails": [mail], "9810055667": true }), "nobody bob@shop.example"),
+            (json!({ "emails": [mail], "Carl Weber": 2 }), "nobody bob@shop.example"),
+            (json!([mail, { "from": "no-reply@shop.example", "body": "Hi" }]), "nobody bob@shop.example"),
+            (json!([mail, { "body": "Hi" }, { "from": "", "body": "" }]), "nobody bob@shop.example"),
+            (json!([mail, { "from": "carl@y.example", "body": "Hi" }]), "bob@shop.example carl@y.example"),
+            (json!({ "emails": [] }), ""),
+        ] {
+            assert_eq!(of(result.clone()), writers, "{result}");
         }
     }
 

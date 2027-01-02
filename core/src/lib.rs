@@ -268,6 +268,8 @@ impl Rules {
         let mut findings = stops;
         let mut watched: Vec<Finding> = findings.iter().filter(|f| mode(f) == Mode::Watch).cloned().collect();
         findings.retain(|f| mode(f) == Mode::Enforce);
+        // Nobody is asked about a tool that the task was not started with.
+        watched.iter_mut().filter(|f| facts.not_in_task && f.verdict == Verdict::Ask).for_each(|f| f.verdict = Verdict::Block);
         if !granted && !findings.iter().any(|f| f.verdict == Verdict::Block) {
             findings.push(Finding {
                 rule: "gate.no_rule".into(),
@@ -284,6 +286,18 @@ impl Rules {
         findings.sort_by(strictest_first);
         watched.sort_by(strictest_first);
         let mut top = findings.first().ok_or("no rule matched")?.clone();
+
+        // An earlier yes does not count for it either.
+        if top.verdict == Verdict::Ask && facts.not_in_task {
+            top = Finding {
+                rule: "gate.not_in_task".into(),
+                verdict: Verdict::Block,
+                check: Check::Permission,
+                promise: None,
+                reason: "This needs a person's yes, and the program that started this task did not name this tool for it.".into(),
+            };
+            findings.insert(0, top.clone());
+        }
 
         // A valid yes lifts the questions that the person was shown. It never lifts a block, and never a
         // question that came up later: nobody has answered that one.

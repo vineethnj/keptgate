@@ -466,7 +466,7 @@ pub async fn fresh(demo: &Demo) -> Result<(Arc<Engine>, Arc<Company>, MovableClo
         for step in &scenario.step {
             play_step(&engine, &past, &clock, step).await?;
         }
-        engine.new_task(&agents)?;
+        engine.new_task(&agents, None, None)?;
         clock.forward(24 * 60);
     }
     clock.forward(90);

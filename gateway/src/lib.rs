@@ -10,6 +10,7 @@ pub mod engine;
 pub mod link;
 pub mod mcp;
 pub mod report;
+pub mod request;
 pub mod scenario;
 pub mod store;
 pub mod terminal;

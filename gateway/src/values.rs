@@ -3,6 +3,7 @@
 //! The gate never keeps what agents read. It keeps keyed fingerprints, which are enough to recognise
 //! a value again and useless without this gate's own key.
 
+use crate::link;
 use base64::Engine as _;
 use keptgate_core::Label;
 use serde_json::Value;
@@ -418,27 +419,73 @@ fn readings(text: &str) -> Vec<String> {
     out
 }
 
-/// The text itself, and what a program would make of it that knows the common encodings.
+/// The text itself, and what a program would make of it that knows the common encodings. One can stand inside another,
+/// such as percent signs inside base64, so whatever comes out is read again.
 pub fn decoded(text: &str) -> Vec<String> {
-    let mut out = vec![text.to_owned()];
-    out.push(percent_encoding::percent_decode_str(text).decode_utf8_lossy().into_owned());
-    for word in text.split(|c: char| c.is_whitespace() || "\"'<>,;()".contains(c)).filter(|w| w.len() >= 8) {
-        // The part after = or / in a link can be encoded by itself.
-        for piece in word.split(['?', '&']).flat_map(|p| [Some(p), p.split_once('=').map(|(_, v)| v)]).flatten() {
-            let bare = piece.trim_end_matches('=');
-            for engine in [&base64::engine::general_purpose::STANDARD_NO_PAD, &base64::engine::general_purpose::URL_SAFE_NO_PAD] {
-                if let Ok(bytes) = engine.decode(bare) {
-                    out.extend(String::from_utf8(bytes));
-                }
+    const DEEPEST: usize = 5;
+    let mut out = vec![(text.to_owned(), 0)];
+    let mut seen = HashSet::from([text.to_owned()]);
+    let mut next = 0;
+    while let Some((text, deep)) = out.get(next).cloned() {
+        next += 1;
+        if deep == DEEPEST {
+            continue;
+        }
+        let plain = percent_encoding::percent_decode_str(&text).decode_utf8_lossy().into_owned();
+        for more in [plain, link::without_codes(&text)].into_iter().chain(codes_in(&text)) {
+            if !more.trim().is_empty() && seen.insert(more.clone()) {
+                out.push((more, deep + 1));
             }
-            let hex: String = bare.chars().filter(char::is_ascii_hexdigit).collect();
-            if hex.len() == bare.len() && hex.len().is_multiple_of(2) {
-                let bytes = (0..hex.len()).step_by(2).filter_map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok()).collect();
-                out.extend(String::from_utf8(bytes));
+        }
+    }
+    out.into_iter().map(|(text, _)| text).collect()
+}
+
+/// What stands in the parts of this text that can be base64 or hex.
+fn codes_in(text: &str) -> Vec<String> {
+    use base64::engine::{DecodePaddingMode::Indifferent, GeneralPurpose, GeneralPurposeConfig};
+    const ENGINE: GeneralPurpose = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true).with_decode_padding_mode(Indifferent),
+    );
+    const SHORTEST: usize = 8;
+    let mut codes = BTreeSet::new();
+    // A code ends at any other sign, such as a full stop. The signs in the middle can belong to it or to a path around it.
+    // The path is read along with it then, and makes no letter in front of it.
+    for run in text.split(|c: char| !c.is_ascii_alphanumeric() && !"+/-_".contains(c)) {
+        if run.len() >= SHORTEST {
+            codes.insert(run);
+        }
+    }
+    let mut out = vec![];
+    for code in codes {
+        // Letters in front of a code move everything behind them, so it is read from each of its first letters.
+        let plain = code.replace('-', "+").replace('_', "/");
+        for start in 0..4 {
+            let rest = &plain[start..];
+            let whole = rest.len() - usize::from(rest.len() % 4 == 1);
+            out.extend(ENGINE.decode(&rest[..whole]).ok().and_then(readable));
+        }
+        for hex in code.split(|c: char| !c.is_ascii_hexdigit()).filter(|hex| hex.len() >= SHORTEST) {
+            for start in 0..2 {
+                let (pairs, _) = hex.as_bytes()[start..].as_chunks::<2>();
+                out.extend(readable(pairs.iter().filter_map(|two| u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok()).collect()));
             }
         }
     }
     out
+}
+
+/// The words in these bytes. If they are not a text as a whole, only what is long enough not to be there by chance.
+fn readable(bytes: Vec<u8>) -> Option<String> {
+    const BY_CHANCE: usize = 6;
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return Some(text),
+        Err(other) => other.into_bytes(),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let words = text.split(|c: char| c.is_control() || c == '\u{fffd}').filter(|words| words.chars().count() >= BY_CHANCE);
+    Some(words.collect::<Vec<_>>().join(" ")).filter(|words| !words.is_empty())
 }
 
 /// Makes keyed fingerprints of values.
@@ -809,6 +856,16 @@ mod tests {
         assert_eq!(find(&["11234 today", "x", "Call 91-08200"]), 1, "split the other way round");
         assert_eq!(find(&["see https://x.example/?d=KzkxIDA4MjAwIDExMjM0"]), 1, "base64 in a link");
         assert_eq!(find(&["2b39312030383230302031313233340a"]), 1, "hex");
+        assert_eq!(find(&["AKzkxIDA4MjAwIDExMjM0", "ref-a2b39312030383230302031313233340a"]), 1, "one letter in front of the code");
+        assert_eq!(find(&["abAKzkxIDA4MjAwIDExMjM0"]), 1, "three letters in front");
+        assert_eq!(find(&["d2b39312030383230302031313233340a"]), 1, "one letter in front of hex");
+        assert_eq!(find(&["JTJCOTElMjAwODIwMCUyMDExMjM0"]), 1, "percent signs inside base64");
+        assert_eq!(find(&["S3preElEQTRNakF3SURFeE1qTTA="]), 1, "base64 inside base64");
+        assert_eq!(find(&["%252B91%252008200%252011234"]), 1, "percent signs twice");
+        assert_eq!(find(&["&#48;&#56;&#50;&#48;&#48;&#49;&#49;&#50;&#51;&#52;"]), 1, "the codes of a web page");
+        assert_eq!(find(&["&#x30;&#x38;&#x32;&#x30;&#x30;&#x31;&#x31;&#x32;&#x33;&#x34;"]), 1);
+        assert_eq!(find(&[r"\u0030\u0038\u0032\u0030\u0030\u0031\u0031\u0032\u0033\u0034"]), 1, "the codes of a program");
+        assert_eq!(find(&[r"\x30\x38\x32\x30\x30\x31\x31\x32\x33\x34"]), 1);
         assert_eq!(find(&["43211002801 9"]), 1, "backwards");
         assert_eq!(find(&["MEERA%40home.example and +91 08200 11234"]), 2);
         assert_eq!(find(&["Your parcel 9182 left at 11:23"]), 0);

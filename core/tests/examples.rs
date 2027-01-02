@@ -66,6 +66,12 @@ fn facts(file: &Value, ex: &Value) -> Facts {
         unseen_content: bool_of("unseen_content").unwrap_or_default(),
         link_outside: false,
         contact_in_doubt: false,
+        // The 30 examples are from before staff could say these things in advance.
+        known_place: false,
+        place_in_request: false,
+        read_only_theirs: false,
+        links_known: false,
+        not_in_task: false,
         task_read_other_customers: bool_of("only_this_customers_data").map(|only| !only),
         approval: knows.get("approval").map(|a| Approval {
             by: text(&a["by"]),

@@ -73,16 +73,20 @@ fn spec(f: &Facts, minutes: i64) -> Verdict {
             // A link to a stranger is a way out, wherever the message itself goes.
             (_, Some(true), _) if f.link_outside => Block,
             (Some(Destination::Customer), Some(true), _) if f.only_this_customers_data != Some(true) => Block,
-            (_, _, Some(true)) if f.link_outside => Ask,
+            (_, _, Some(true)) if f.link_outside && !f.links_known => Ask,
             (Some(Destination::Company), ..) => Allow,
             (Some(Destination::Processor), ..) if f.unseen_content => Ask,
             (Some(Destination::Processor), ..) => Allow,
             (Some(Destination::Other), Some(true), _) => Block,
-            (Some(Destination::Other), _, Some(true)) => Ask,
             (Some(Destination::Other), ..) if f.unseen_content => Ask,
+            (Some(Destination::Other), _, Some(true)) if f.contact_in_doubt => Ask,
+            // What staff said before, or a reply to the only person whose words were read, answers the question.
+            (Some(Destination::Other), _, Some(true)) if f.known_place || f.place_in_request || f.read_only_theirs => Allow,
+            (Some(Destination::Other), _, Some(true)) => Ask,
             (Some(Destination::Other), ..) => Allow,
             (Some(Destination::Customer), Some(found), Some(read)) => {
-                if f.task_read_other_customers != Some(false) || f.unseen_content || (f.contact_in_doubt && (found || read)) { Ask } else { Allow }
+                let others = f.task_read_other_customers != Some(false) && !f.known_place && !f.place_in_request;
+                if others || f.unseen_content || (f.contact_in_doubt && (found || read)) { Ask } else { Allow }
             }
         },
     };
@@ -96,7 +100,11 @@ fn spec(f: &Facts, minutes: i64) -> Verdict {
             && a.minutes_old >= 0
             && a.minutes_old <= minutes
     });
-    if result == Ask && yes { Allow } else { result }
+    match result {
+        Ask if f.not_in_task => Block,
+        Ask if yes => Allow,
+        other => other,
+    }
 }
 
 fn label() -> impl Strategy<Value = Label> {
@@ -144,13 +152,15 @@ prop_compose! {
         private_found in of(any::<bool>()), only_this_customers_data in of(any::<bool>()),
         task_read_private in of(any::<bool>()), task_read_other_customers in of(any::<bool>()), unseen_content in any::<bool>(),
         link_outside in any::<bool>(), contact_in_doubt in any::<bool>(),
+        known_place in any::<bool>(), place_in_request in any::<bool>(), read_only_theirs in any::<bool>(), links_known in any::<bool>(),
+        in_task in mostly_true(),
         approval in of((mostly_true(), mostly_true(), mostly_true(), prop::sample::select(vec![-1i64, 0, 1, 59, 60, 61, 80]), mostly_true(), mostly_true())),
     ) -> Facts {
         Facts {
             agent: "a".into(), tool: "t".into(), action, agent_known: known, tool_unchanged: unchanged,
             undeclared_values: !declared, agent_may_use_tool: may, held_label, claimed_label, destination,
             private_found, only_this_customers_data, task_read_private, task_read_other_customers, unseen_content,
-            link_outside, contact_in_doubt,
+            link_outside, contact_in_doubt, known_place, place_in_request, read_only_theirs, links_known, not_in_task: !in_task,
             approval: approval.map(|(on_approval_screen, values_match, fresh, minutes_old, named, shown)| Approval {
                 by: if named { "Ravi".into() } else { String::new() }, on_approval_screen, values_match, already_used: !fresh, minutes_old,
                 reasons: Some(if shown { EVERY_REASON.clone() } else { BTreeSet::new() }) }),

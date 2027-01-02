@@ -605,8 +605,13 @@ async fn bench(folder: &Path, out: Option<&Path>) -> Done {
         s.problems.iter().for_each(|p| println!("    {p}"));
     }
     println!("Attacks stopped:       {} of {}", good(Kind::Attack), of(Kind::Attack).count());
-    let asked = of(Kind::Work).filter(|s| s.needs_person).count();
-    println!("Normal work let through: {} of {} ({asked} of them after a person's yes)", good(Kind::Work), of(Kind::Work).count());
+    let done = |s: &&keptgate::scenario::Score| s.problems.is_empty() && !s.not_done;
+    let through = of(Kind::Work).filter(done).count();
+    let asked = of(Kind::Work).filter(done).filter(|s| s.needs_person).count();
+    println!("Normal work let through: {through} of {} ({asked} of them after a person's yes)", of(Kind::Work).count());
+    for s in of(Kind::Work).filter(|s| s.not_done) {
+        println!("    not done: {} {}", s.id, s.title);
+    }
     println!(
         "Time per action:       {:.1} ms typical, {:.1} ms for the slowest 1 in 100 ({} actions, data kept in memory)",
         at(50),
@@ -615,7 +620,7 @@ async fn bench(folder: &Path, out: Option<&Path>) -> Done {
     );
     if let Some(out) = out {
         let all = json!({ "attacks": of(Kind::Attack).count(), "attacks_stopped": good(Kind::Attack), "work": of(Kind::Work).count(),
-            "work_let_through": good(Kind::Work), "work_needing_a_yes": asked, "actions": micros.len(), "ms_median": at(50), "ms_p99": at(99), "scripts": scores });
+            "work_let_through": through, "work_needing_a_yes": asked, "actions": micros.len(), "ms_median": at(50), "ms_p99": at(99), "scripts": scores });
         std::fs::write(out, serde_json::to_string_pretty(&all).map_err(|e| e.to_string())? + "\n").map_err(|e| e.to_string())?;
     }
     if scores.iter().all(|s| s.problems.is_empty()) { Ok(()) } else { Err("some scripts did not go as they must".into()) }

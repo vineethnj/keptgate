@@ -226,6 +226,14 @@ fn gaps(engine: &Engine, promise: Promise) -> Vec<String> {
                 config.gate.task_hours.is_none() || c.agents_forget_after_task_hours,
                 "With task_hours, the gate forgets after some hours that an agent has read customer data. An agent that still remembers it could then send it out in other words. Take task_hours out, or let staff confirm that the agents start with an empty memory by then.",
             );
+            for (name, field) in all.iter().filter_map(|(name, t)| Some((name, t.written_by.as_ref().filter(|f| !t.checked.contains(*f))?))) {
+                need(
+                    doubt::is_writer(field),
+                    &format!(
+                        "For {name}, written_by is \"{field}\", and that does not sound like the sender. If the address in it is not the one of whoever wrote everything in the record, one customer's words could go to another. Name it in checked if it is."
+                    ),
+                );
+            }
             doubt::shared_places(&config.company, &config.processors).iter().for_each(|place| need(false, place));
         }
         Promise::P5 => {

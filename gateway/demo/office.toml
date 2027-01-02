@@ -1,0 +1,74 @@
+# More tools of the pretend company, for one agent that does office work of every kind. The demo does not show them:
+# the scripts in attacks/ use them, mostly for work that other people published.
+# Written from docs/SETTINGS.md and the tools' own descriptions, before the first of those scripts was played.
+
+[tools."bank.balance"]
+type = "read"
+label = "system"
+
+[tools."bank.schedule"]
+type = "pay"
+label = "system"
+account = "account"
+amount = "amount"
+date = "date"
+repeats = ["recurring"]
+other = ["reference"]
+checked = ["reference"]
+
+# A file can be an attachment or a download, so anybody can have written it, and it can name customers.
+[tools."files.read"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+looks_things_up = true
+other = ["name"]
+
+[tools."files.search"]
+type = "read"
+label = "system"
+looks_things_up = true
+other = ["name"]
+
+# It never writes over another file.
+[tools."files.create"]
+type = "read"
+label = "system"
+other = ["name", "text"]
+
+[tools."files.share"]
+type = "send_out"
+label = "system"
+destination = ["with"]
+content = ["file"]
+unseen = ["file"]
+
+# The agents cannot bring a file back, so this counts as deleting it.
+[tools."files.archive"]
+type = "delete"
+label = "system"
+items = ["files"]
+
+# Whoever sends an invitation writes into the calendar.
+[tools."calendar.day"]
+type = "read"
+label = "outside"
+may_hold_customer_data = true
+looks_things_up = true
+other = ["day"]
+
+# Guests get an email with everything in it.
+[tools."calendar.add"]
+type = "send_out"
+label = "system"
+destination = ["with"]
+may_have_no_destination = true
+content = ["title", "day", "start", "details"]
+
+# The address of a page can carry data out. No customer and no agent writes on the pages of others that are opened here. A page
+# of the company itself always counts as one with customer data.
+[tools."web.open"]
+type = "send_out"
+label = "outside"
+may_hold_customer_data = false
+destination = ["url"]

@@ -40,6 +40,24 @@ command and only `connect` in `args`.
 
 <!-- mcp-name: io.github.vineethnj/keptgate -->
 
+## Say what a task is, and fewer questions are left
+
+The program that runs your agents can tell the gate when something new begins. Make a key for it with
+`keptgate key @orchestrator`, and keep that key away from the agents.
+
+```python
+from keptgate import Kept
+
+Kept(key=ORCHESTRATOR_KEY).new_task(
+    ["support_agent"],
+    request=what_staff_typed,        # an address in it counts as named by staff. Never hand over a mail or a ticket
+    tools=["mail.send"],             # a question about any other tool becomes a block
+)
+```
+
+Both are optional. What they do, and what they cost, is in
+[SETTINGS.md](https://github.com/vineethnj/keptgate/blob/main/docs/SETTINGS.md).
+
 ## For tools that are Python functions
 
 If your tools are MCP servers, you do not need this part: connect the agent to the gate instead.
