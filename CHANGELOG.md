@@ -1,6 +1,9 @@
 # Changes
 
-## Not released yet
+## 0.1.4
+
+**Your settings from 0.1.3 still work, and nothing has to be added.** A few more messages can wait for a person, see "What is
+stricter". If an agent is in the middle of a task when you update, Kept asks as before until its next task begins.
 
 **Fewer questions, if you say a little more.** All of this is off until you set it. An agent can set none of it.
 

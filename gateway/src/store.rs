@@ -63,6 +63,16 @@ CREATE TABLE IF NOT EXISTS agent_key (hash TEXT PRIMARY KEY, agent TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS staff (name TEXT PRIMARY KEY, password TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 ";
 
+/// Up to 0.1.3, the gate did not note who had written what an agent read, or that nobody had said what a tool returns. So
+/// after the update, whatever was read before could be anybody's (`?`). The table `brief` is new since then.
+const FROM_0_1_3: &str = "
+BEGIN IMMEDIATE;
+UPDATE task SET state = json_set(state, '$.writers', json('[\"?\"]')) WHERE state ->> '$.label' IS NOT NULL;
+UPDATE note SET state = json_set(state, '$.writers', json('[\"?\"]')) WHERE state ->> '$.label' IS NOT NULL;
+CREATE TABLE IF NOT EXISTS brief (agent TEXT PRIMARY KEY, at INTEGER NOT NULL, state TEXT NOT NULL) STRICT;
+COMMIT;
+";
+
 /// What an agent has read in its current task.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
@@ -225,6 +235,10 @@ impl Store {
         db.busy_timeout(std::time::Duration::from_secs(5)).map_err(sql)?;
         // FULL: a decision is on disk before the action runs, even if the power fails.
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;").map_err(sql)?;
+        let has = |table: &str| db.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = ?1)", [table], |r| r.get(0)).map_err(sql);
+        if has("task")? && !has("brief")? {
+            db.execute_batch(FROM_0_1_3).map_err(sql)?;
+        }
         db.execute_batch(TABLES).map_err(sql)?;
 
         let mut key = [0u8; 32];

@@ -471,6 +471,33 @@ async fn a_message_brings_its_list_along() {
     assert_eq!(delete(&office).await, Block);
 }
 
+/// Version 0.1.3 did not note who had written what an agent read. After the update, that counts as anybody's.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_in_the_middle_of_a_task_forgets_nothing() {
+    let file = std::env::temp_dir().join(format!("keptgate-update-{}.db", keptgate::store::random_name(9).unwrap()));
+    let settings = company::office(company::SETTINGS).unwrap().replace(WRITER.0, WRITER.1);
+    let clock = MovableClock::default();
+    let read_and_answer = async |agent: &str, from: &str, to: &str| {
+        let company = Arc::new(Company::default());
+        let engine = Arc::new(company::open(&company, &settings, &clock, Some(&file)).unwrap());
+        company.mail_arrives(Mail { from: from.into(), subject: "Hello".into(), body: "Hi".into() });
+        let call = async |tool: &str, args: Value| engine.call(agent, tool, args, Duration::ZERO).await.decision.verdict;
+        assert_eq!(call("mail.read", json!({})).await, Allow);
+        call("mail.send", json!({ "to": [to], "body": "Hello" })).await
+    };
+    assert_eq!(read_and_answer("support_agent", "carl@y.example", "carl@y.example").await, Allow);
+    let old = rusqlite::Connection::open(&file).unwrap();
+    old.execute_batch("UPDATE task SET state = json_remove(state, '$.writers'); DROP TABLE brief;").unwrap();
+    drop(old);
+    assert_eq!(read_and_answer("support_agent", BOB, BOB).await, Ask, "the task began before the update");
+    // That happens once. What is read after the update is not touched when the gate starts again.
+    assert_eq!(read_and_answer("office_agent", BOB, BOB).await, Allow);
+    assert_eq!(read_and_answer("office_agent", BOB, BOB).await, Allow);
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", file.display()));
+    }
+}
+
 /// What staff wrote can be private. The log says how many places it named, and not which.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_log_does_not_repeat_the_request() {

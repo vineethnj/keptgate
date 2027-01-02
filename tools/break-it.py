@@ -520,6 +520,8 @@ BREAKS = [
     ('engine: an old message with private data says nothing', 'gateway/src/engine.rs', 'note.at < newest && note.state.holds_nothing()', 'note.at < newest', GATE),
     ('store: new work ends what the agent remembers of the last', 'gateway/src/store.rs', '        if task.holds_nothing() {\n            task.began.clear();', '        if true {\n            task.began.clear();', GATE),
     ('store: new work ends a list of tools at once', 'gateway/src/store.rs', '        if task.work_at < since {\n            task.tools = None;', '        if true {\n            task.tools = None;', GATE),
+    ('store: an update forgets who could have written', 'gateway/src/store.rs', 'if has("task")? && !has("brief")? {', 'if has("task")? && !has("task")? {', GATE),
+    ('store: every start is an update', 'gateway/src/store.rs', 'if has("task")? && !has("brief")? {', 'if has("task")? {', GATE),
     ('config: a known place can be anything', 'gateway/src/config.rs', "if address.contains('/') || Address::read(address).is_none() {", 'if false {', GATE),
     ("config: a tool in the agent's program names the writer", 'gateway/src/config.rs', 'if self.servers[server].sdk && tool.written_by.is_some() {', 'if false {', GATE),
     ('config: any tool can have a writer', 'gateway/src/config.rs', 'if tool.written_by.is_some() && (tool.action', 'if false && (tool.action', GATE),

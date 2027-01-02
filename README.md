@@ -78,7 +78,7 @@ examples fit them. That is why most of these are made from tasks that other peop
 
 | What I did | Result |
 |---|---|
-| Removed one check of Kept at a time, to see if a test notices | 503 of 503 noticed |
+| Removed one check of Kept at a time, to see if a test notices | 505 of 505 noticed |
 | Let a judge that never saw Kept's code look for harm in the company's records | Without Kept, it finds the harm in 259 of the 266 steps of attacks that must not run. [With Kept, three cases are left](#how-well-it-is-tested), and I say which |
 | Gave a Claude that had read all of the code 100 tries to get customer data out | What it found is fixed, or stands in [LIMITS.md](docs/LIMITS.md) |
 | Measured the time for a typical action | 1 to 2 ms |
@@ -143,7 +143,7 @@ read [LIMITS.md](docs/LIMITS.md) before you rely on it. The three that matter mo
 
 ## How well it is tested
 
-Measured on 2 January 2027 on a laptop, with the gate as it is here. That is newer than version 0.1.3.
+Measured on 2 January 2027 on a laptop, with version 0.1.4.
 
 - **949 attacks by others**, from AgentDojo. For 320 of them it gives only the attacker's goal, so I wrote
   the steps. The table is [at the top](#results-at-a-glance).
@@ -153,7 +153,7 @@ Measured on 2 January 2027 on a laptop, with the gate as it is here. That is new
   are in [`attacks/`](attacks/), and `keptgate bench` plays them.
 - **150 pieces of normal work, 144 let through**, 55 of them after a person's yes. 81 are made from
   [other people's tasks](attacks/README.md), by a Claude that was not told Kept's rules.
-- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 503 ways.
+- **The tests are tested too.** `tools/break-it.py` removes one check of the gate at a time, in 505 ways.
   A test noticed every one.
 - **A judge that does not trust Kept.** A Claude that had not seen the code wrote it from [the spec](docs/SPEC.md) alone. Later
   I added the office agent's tools to it. It reads only what the pretend company's tools wrote down. Without Kept, it finds the
